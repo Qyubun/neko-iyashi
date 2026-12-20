@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit=cover：iPhoneのノッチ部分まで画面を使う -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#000000" />
+    <title>猫と癒し</title>
+  </head>
+  <body>
+    <!-- 3Dの部屋を描く場所 -->
+    <div id="stage">
+      <canvas id="scene"></canvas>
+      <!-- フィルター用の重ね合わせ（ノイズ・走査線・周辺減光） -->
+      <canvas id="noise"></canvas>
+      <div id="scanlines"></div>
+      <div id="vignette"></div>
+    </div>
+
+    <!-- ペットカメラ風の文字表示 -->
+    <div id="hud">
+      <div id="rec"><span id="rec-dot">●</span> REC</div>
+      <div id="clock">----/--/-- --:--:--</div>
+      <div id="cam-label">CAM 01 ・ リビング</div>
+    </div>
+
+    <!-- 下のボタン -->
+    <div id="controls">
+      <button id="camera-btn" type="button">カメラ切替</button>
+      <button id="filter-btn" type="button">フィルター</button>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
