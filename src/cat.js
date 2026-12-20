@@ -16,6 +16,8 @@
 //   cat.setCaress(true/false) … 撫でられている／撫でるのをやめた（撫でられたときの動きに切り替える）
 //   cat.attend(秒)      … しばらくカメラ（＝見ている人）の方をじっと見る
 //   cat.fondness        … なつき度（0〜1）。大きいほどよくこちらを見て、ゆっくりまばたきをする
+//   cat.say(秒)         … その秒数だけ口を開ける（鳴き声に合わせる）
+//   cat.onClip          … クリップが切り替わるたびに名前を知らせる先（音を鳴らすのに使う）
 //
 // 猫の正面は +z 方向。単位はメートル
 
@@ -107,6 +109,9 @@ export class Cat {
     this.attention = 0; // じっとこちらを見ている残り時間（秒）
     this.slowBlinkIn = 0; // この秒数のあとに「ゆっくりまばたき」をする（0なら予定なし）
     this.fondness = 0.2; // なつき度（0〜1）
+    this.sayTime = 0; // 口を開けている残り時間（秒）
+    this.mouthOpen = 0; // 口の開き具合（0〜1、なめらかに変わる）
+    this.onClip = null;
 
     // プログラムで上乗せする動きの状態
     this.blinkTimer = 2;
@@ -139,7 +144,7 @@ export class Cat {
       });
       this.root.add(this.model);
       this.bones = {};
-      for (const name of ['neck', 'head', 'eyelidL', 'eyelidR', ...BEND_BONES.map((b) => b[0]), ...TAIL_BONES.map((b) => b[0])]) {
+      for (const name of ['neck', 'head', 'mouth', 'eyelidL', 'eyelidR', ...BEND_BONES.map((b) => b[0]), ...TAIL_BONES.map((b) => b[0])]) {
         this.bones[name] = this.model.getObjectByName(name);
       }
       this.mixer = new THREE.AnimationMixer(this.model);
@@ -205,6 +210,11 @@ export class Cat {
     return null;
   }
 
+  // 外から呼ぶ：鳴き声に合わせて、seconds 秒だけ口を開ける
+  say(seconds) {
+    this.sayTime = Math.max(this.sayTime, seconds);
+  }
+
   // 外から呼ぶ：しばらくこちらをじっと見る。なついているほど、ゆっくりまばたきもしやすい
   attend(seconds) {
     this.attention = seconds;
@@ -268,6 +278,7 @@ export class Cat {
     if (this.act) act.crossFadeFrom(this.act, fade, false);
     this.act = act;
     this.actName = name;
+    this.onClip?.(name);
   }
 
   // ===================== 毎フレームの動き =====================
@@ -294,6 +305,17 @@ export class Cat {
     this.#bendBody(dt, walkSpeed, turnRate);
     this.#look(dt, lookAt);
     this.#blinkEyes(dt);
+    this.#moveMouth(dt);
+  }
+
+  // 鳴き声に合わせて口を開ける（クリップの口の動きに上乗せする）
+  #moveMouth(dt) {
+    this.sayTime = Math.max(0, this.sayTime - dt);
+    const want = this.sayTime > 0.08 ? 1 : 0; // 声が終わる少し前から閉じ始める
+    this.mouthOpen += (want - this.mouthOpen) * Math.min(1, dt * 14);
+    if (this.mouthOpen < 0.01) return;
+    const m = this.bones.mouth; // 閉じている -0.3、鳴く動きで開いたとき -0.6 くらい（モデルを調べた値）
+    m.rotation.x = Math.min(m.rotation.x, THREE.MathUtils.lerp(-0.3, -0.58, this.mouthOpen));
   }
 
   // どの足の動きを流すかを決める

@@ -14,6 +14,7 @@ import { getNow, getHour } from './gameTime.js';
 import { updateClock, setupFilters, updateNoise, showCamera, showCatWhere } from './hud.js';
 import { Bond } from './bond.js';
 import { setupInteraction } from './interaction.js';
+import { SoundSystem } from './sound.js';
 
 // ---- 描画の準備 ----
 const canvas = document.getElementById('scene');
@@ -114,9 +115,23 @@ function everySecond() {
 everySecond();
 setInterval(everySecond, 1000);
 
+// ---- 音（右上のボタンでオン・オフ） ----
+const sound = new SoundSystem({ cat, brain, camera, getHour });
+cat.onClip = (name) => sound.onClip(name); // 鳴く動き・着地の動きに合わせて音を出す
+const soundBtn = document.getElementById('sound-btn');
+const showSound = () => {
+  soundBtn.classList.toggle('on', sound.enabled);
+  soundBtn.setAttribute('aria-label', sound.enabled ? '音を消す' : '音を出す');
+};
+soundBtn.addEventListener('click', () => {
+  sound.toggle();
+  showSound();
+});
+showSound();
+
 // ---- 触れ合い（呼ぶ・おやつ・撫でる） ----
 const debug = new URLSearchParams(location.search).has('debug');
-const interaction = setupInteraction({ cat, brain, bond, camera, rig, scene, canvas, isCatOnScreen, debug });
+const interaction = setupInteraction({ cat, brain, bond, camera, rig, scene, canvas, isCatOnScreen, sound, debug });
 
 // 開発中の確認用に、URLの最後に ?debug を付けると今の行動を表示する
 if (debug) {
@@ -125,7 +140,7 @@ if (debug) {
   document.body.appendChild(el);
   brain.onChange = () => (el.textContent = `状態: ${brain.label}`);
   brain.onChange();
-  window.__neko = { cat, brain, camera, rig, daylight, world, bond, interaction }; // ブラウザの開発ツールから触れるように
+  window.__neko = { cat, brain, camera, rig, daylight, world, bond, interaction, sound }; // ブラウザの開発ツールから触れるように
 }
 
 // ---- 毎フレームの処理（1秒に約60回） ----
@@ -136,6 +151,7 @@ renderer.setAnimationLoop(() => {
   brain.update(dt);
   cat.update(dt, t, { walkSpeed: brain.speed, turnRate: brain.turnRate, lookAt: camera.position });
   interaction.update(dt);
+  sound.update(dt);
   updateNoise(dt);
   showCatWhere(isCatOnScreen() ? null : brain.zone);
   irLight.position.copy(camera.position);

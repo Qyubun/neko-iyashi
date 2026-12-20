@@ -14,7 +14,7 @@ const NEAR_SIZE = 0.028;
 const STROKE_PX = 140; // 猫の上をこれだけ(px)なぞると「1回撫でた」
 const STROKE_HOLD = 0.5; // なぞる手を止めてから、撫でるのをやめたと判断するまでの秒数
 
-export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas, isCatOnScreen, debug = false }) {
+export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas, isCatOnScreen, sound, debug = false }) {
   const callBtn = document.getElementById('call-btn');
   const treatBtn = document.getElementById('treat-btn');
   const toastEl = document.getElementById('toast');
@@ -44,6 +44,7 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
   // ---- 呼ぶ ----
   callBtn.addEventListener('click', () => {
     const result = brain.call(rig.spot);
+    if (result === 'come') sound.meow('mew', 0.4); // 「にゃ」と返事をしてから来る
     toast(
       {
         come: 'こっちに来るみたい',
@@ -76,6 +77,7 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
     bowlTimer = 120; // 2分たっても食べに来なければ片づける
     eatTime = 0;
     gain(bond.treated());
+    sound.meow('meow', 0.6); // おやつに気づいて鳴く
     refreshTreatBtn();
     toast('おやつを置いた');
   });
@@ -92,6 +94,7 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
   brain.onEvent = (name) => {
     if (name === 'arrived') {
       gain(bond.add(1));
+      if (Math.random() < 0.6) sound.meow('mew', 0.3); // 着いたら「にゃ」とあいさつ
       floatHeartOverCat();
     } else if (name === 'ate') {
       bowlTimer = 3; // 空のお皿は少ししてから片づける

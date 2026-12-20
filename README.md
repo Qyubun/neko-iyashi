@@ -27,3 +27,10 @@ npm run dev:phone  # 同じWi-FiのスマホでもURLを開ける
   3. `npx @gltf-transform/cli optimize assets-src/x/cat.glb assets-src/x/cat.opt.glb --compress meshopt --texture-compress webp --texture-size 2048 --simplify false`
   4. `node tools/pack-model.mjs assets-src/x/cat.opt.glb cat`
 - 動きの確認ページ（開発時のみ）：`npm run dev` のあと http://localhost:5173/tools/viewer.html
+
+## 音について
+
+- 鳴き声・ゴロゴロ・鳥・虫の録音は [BigSoundBank](https://bigsoundbank.com)（Joseph SARDIN）の素材で、すべて CC0（パブリックドメイン）。表記は必須ではないが、感謝をこめて記載する。
+  - 使用素材：Cat purring #2 / Small mewing of a cat / Little meow of a cat / Meow cat #2・#13・#14 / Evening birds / Robin #1 / Field cricket
+- カリカリ食べる音・着地の音・部屋の空気の音は、プログラム（`src/sound.js`）で作っている。
+- 作り直し方：素材の `.ogg` を `assets-src/sounds/`（Gitには入らない）に置いて `sh tools/prep-sounds.sh` を実行すると、`public/sounds/` に切り出した MP3 ができる。

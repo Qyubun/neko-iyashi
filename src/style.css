@@ -207,6 +207,33 @@ body.switching #noise {
   opacity: 0.55;
 }
 
+/* ===== 音のオン・オフ ===== */
+
+#sound-btn {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 64px);
+  right: calc(env(safe-area-inset-right) + 12px);
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgba(20, 20, 20, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 50%;
+  cursor: pointer;
+  opacity: 0.8;
+}
+/* 音が出ているときは波、消しているときは × を表示 */
+#sound-btn .cross,
+#sound-btn.on .waves {
+  display: inline;
+}
+#sound-btn .waves,
+#sound-btn.on .cross {
+  display: none;
+}
+
 /* ===== なつき度のハート ===== */
 
 #bond {

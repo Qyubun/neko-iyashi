@@ -33,6 +33,15 @@
       <div id="toast"></div>
     </div>
 
+    <!-- 音のオン・オフ（スピーカーの絵。オフのときは波の代わりに × を出す） -->
+    <button id="sound-btn" type="button" aria-label="音を出す">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" />
+        <path class="waves" d="M16 8.5a4.5 4.5 0 0 1 0 7M18.5 6a8 8 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        <path class="cross" d="M16.5 9.5l5 5M21.5 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      </svg>
+    </button>
+
     <!-- 下のボタン -->
     <div id="controls">
       <div class="row">
