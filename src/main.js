@@ -12,6 +12,8 @@ import { CameraRig } from './cameras.js';
 import { createDaylight } from './daylight.js';
 import { getNow, getHour } from './gameTime.js';
 import { updateClock, setupFilters, updateNoise, showCamera, showCatWhere } from './hud.js';
+import { Bond } from './bond.js';
+import { setupInteraction } from './interaction.js';
 
 // ---- 描画の準備 ----
 const canvas = document.getElementById('scene');
@@ -50,7 +52,12 @@ cat.root.position.set(0.2, 0, 0.4);
 cat.root.rotation.y = -2.4;
 scene.add(cat.root);
 
-const brain = new CatBrain(cat, world, () => getHour());
+const bond = new Bond(); // なつき度（この端末に保存）
+// rig（カメラ）はこの下で作るので、猫が来る場所は呼ばれたときに調べる
+const brain = new CatBrain(cat, world, () => getHour(), {
+  getAffection: () => bond.ratio,
+  getCallSpot: () => rig.spot,
+});
 // 夜に開いたら、最初から寝ていることが多い
 brain.enter(Math.random() < brain.sleepiness() ? 'sleep' : 'idle');
 
@@ -107,14 +114,18 @@ function everySecond() {
 everySecond();
 setInterval(everySecond, 1000);
 
+// ---- 触れ合い（呼ぶ・おやつ・撫でる） ----
+const debug = new URLSearchParams(location.search).has('debug');
+const interaction = setupInteraction({ cat, brain, bond, camera, rig, scene, canvas, isCatOnScreen, debug });
+
 // 開発中の確認用に、URLの最後に ?debug を付けると今の行動を表示する
-if (new URLSearchParams(location.search).has('debug')) {
+if (debug) {
   const el = document.createElement('div');
   el.style.cssText = 'position:fixed;top:50px;left:16px;color:#0f0;font:12px monospace;z-index:9';
   document.body.appendChild(el);
   brain.onChange = () => (el.textContent = `状態: ${brain.label}`);
   brain.onChange();
-  window.__neko = { cat, brain, camera, rig, daylight, world }; // ブラウザの開発ツールから触れるように
+  window.__neko = { cat, brain, camera, rig, daylight, world, bond, interaction }; // ブラウザの開発ツールから触れるように
 }
 
 // ---- 毎フレームの処理（1秒に約60回） ----
@@ -124,6 +135,7 @@ renderer.setAnimationLoop(() => {
   const t = clock.elapsedTime;
   brain.update(dt);
   cat.update(dt, t, { walkSpeed: brain.speed, turnRate: brain.turnRate, lookAt: camera.position });
+  interaction.update(dt);
   updateNoise(dt);
   showCatWhere(isCatOnScreen() ? null : brain.zone);
   irLight.position.copy(camera.position);

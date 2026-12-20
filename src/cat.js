@@ -13,6 +13,9 @@
 //       walkSpeed：進む速さ  turnRate：回る速さ（プラスで左回り）  lookAt：カメラの位置
 //   cat.canMove         … 今すぐ歩き出せるか（座っているときは立ち上がるまで false）
 //   cat.jump(着地点, { up, clear }) … その点へジャンプする（cat.jumping が false に戻ったら着地済み）
+//   cat.setCaress(true/false) … 撫でられている／撫でるのをやめた（撫でられたときの動きに切り替える）
+//   cat.attend(秒)      … しばらくカメラ（＝見ている人）の方をじっと見る
+//   cat.fondness        … なつき度（0〜1）。大きいほどよくこちらを見て、ゆっくりまばたきをする
 //
 // 猫の正面は +z 方向。単位はメートル
 
@@ -53,6 +56,7 @@ const PROGRAMS = {
   ],
   groom: { loop: { Lick: 3, Scratching: 1 } }, // 座って足をなめる／後ろ足で耳をかく
   sniff: { loop: { Idle_5: 3, Idle_7: 2, Idle_6: 1 } }, // 地面のにおいを嗅ぐ
+  eat: { enter: ['EatDrink_start'], loop: { Eating: 1 }, exit: ['EatDrink_end'] }, // かがんで食べる
 };
 
 // 途中で打ち切ってよいクリップ（同じ姿勢のままくり返す動き）
@@ -61,6 +65,7 @@ const INTERRUPTIBLE = new Set([
   'Idle_8', 'Idle_1', 'Idle_3', 'Idle_2', 'Walk_F_IP', 'Turn_L_IP', 'Turn_R_IP',
   'Sit_loop_1', 'Sit_loop_2', 'Sit_loop_3', 'Sit_loop_4',
   'Lie_side_sleep', 'Lie_belly_sleep',
+  'Caress_idle', 'Caress_sit', 'Caress_lie',
 ]);
 
 // 「カメラの方を見る」をしてよいクリップ（頭を大きく動かす動きでは見ない）
@@ -98,6 +103,10 @@ export class Cat {
     this.jumpState = null; // ジャンプ中の情報（しゃがむ→空中→着地）
     this.bend = 0; // 体のしなり具合（ラジアン、プラスで左へ曲がる）
     this.tailBend = 0;
+    this.caressClip = null; // 撫でられているあいだ流すクリップ（撫でられていなければ null）
+    this.attention = 0; // じっとこちらを見ている残り時間（秒）
+    this.slowBlinkIn = 0; // この秒数のあとに「ゆっくりまばたき」をする（0なら予定なし）
+    this.fondness = 0.2; // なつき度（0〜1）
 
     // プログラムで上乗せする動きの状態
     this.blinkTimer = 2;
@@ -167,15 +176,58 @@ export class Cat {
     this.#play(up ? 'JumpStart_F_IP' : 'JumpStart_Down_IP', { fade: 0.2 });
   }
 
+  // 外から呼ぶ：撫でられ始めた(true)／撫でるのをやめた(false)
+  // 立っている・座っている・香箱座りで寝ているときは、撫でられたときの動きに切り替える
+  // （横向きに丸まってぐっすり寝ているときは、起きずにそのまま寝ている。そのときは false を返す）
+  setCaress(on) {
+    if (!this.ready) return false;
+    if (on) {
+      if (this.caressClip) return true;
+      const clip = this.#caressFor();
+      if (!clip) return false;
+      this.caressClip = clip;
+      if (clip === 'Caress_lie') this.queue.push('Lie_belly_sleep_end'); // 寝ていたら、まず目を覚ます
+    } else {
+      if (!this.caressClip) return false;
+      if (this.caressClip === 'Caress_lie') this.queue.push('Lie_belly_sleep_start'); // また眠りに戻る
+      this.caressClip = null;
+    }
+    if (INTERRUPTIBLE.has(this.actName)) this.#playNext();
+    return true;
+  }
+
+  // 今の姿勢に合う「撫でられたときの動き」
+  #caressFor() {
+    if (this.queue.length || this.jumpState) return null; // 座りかけなど、姿勢が変わる途中は待つ
+    if (this.poseName === 'stand') return 'Caress_idle';
+    if (this.poseName === 'sit') return 'Caress_sit';
+    if (this.poseName === 'sleep' && this.program.loop.Lie_belly_sleep) return 'Caress_lie';
+    return null;
+  }
+
+  // 外から呼ぶ：しばらくこちらをじっと見る。なついているほど、ゆっくりまばたきもしやすい
+  attend(seconds) {
+    this.attention = seconds;
+    this.lookWant = true;
+    this.lookTimer = seconds;
+    if (Math.random() < 0.2 + 0.6 * this.fondness) this.slowBlinkIn = 1.2 + Math.random() * 2;
+  }
+
   // 外から呼ぶ：姿勢を切り替える
   setPose(name) {
     if (!PROGRAMS[name] || name === this.poseName) return;
+    // 撫でられている途中なら、それをやめてから
+    // （香箱座りで撫でられていたときは目が覚めているので、「目を覚ます」動きは飛ばす）
+    const wasAwakeLie = this.caressClip === 'Caress_lie';
+    this.caressClip = null;
     const next = Array.isArray(PROGRAMS[name])
       ? PROGRAMS[name][Math.floor(Math.random() * PROGRAMS[name].length)]
       : PROGRAMS[name];
     // 今の姿勢の「やめる動き」→ 新しい姿勢の「始める動き」の順に並べる
     // （まだ始める動きの途中なら、それを流し終えてからやめる）
-    this.queue = [...this.queue, ...(this.program.exit ?? []), ...(next.enter ?? [])];
+    let exit = this.program.exit ?? [];
+    if (wasAwakeLie) exit = exit.filter((n) => n !== 'Lie_belly_sleep_end');
+    this.queue = [...this.queue, ...exit, ...(next.enter ?? [])];
     this.poseName = name;
     this.program = next;
     if (this.ready && INTERRUPTIBLE.has(this.actName)) this.#playNext();
@@ -185,8 +237,18 @@ export class Cat {
 
   // 順番待ちの先頭、なければ今の姿勢の loop から1つ選んで流す
   #playNext() {
-    const name = this.queue.length ? this.queue.shift() : pickWeighted(this.program.loop);
+    const name = this.queue.length ? this.queue.shift() : this.caressClip ?? this.#pickLoop();
     this.#play(name);
+  }
+
+  // 今の姿勢の loop から1つ選ぶ。こちらを見ている最中は、頭を大きく動かさない静かな動きを選ぶ
+  #pickLoop() {
+    const loop = this.program.loop;
+    if (this.attention > 0) {
+      const calm = Object.keys(loop).find((n) => CAN_LOOK.has(n));
+      if (calm) return calm;
+    }
+    return pickWeighted(loop);
   }
 
   #play(name, { loop = false, timeScale = 1, fade = FADE } = {}) {
@@ -317,12 +379,18 @@ export class Cat {
 
   // ときどきカメラ（＝見ている人）の方へ顔を向ける
   #look(dt, lookAt) {
+    this.attention = Math.max(0, this.attention - dt);
+    if (this.slowBlinkIn > 0) {
+      this.slowBlinkIn -= dt;
+      if (this.slowBlinkIn <= 0) this.slowBlink = 0.001;
+    }
     this.lookTimer -= dt;
     if (this.lookTimer <= 0) {
-      this.lookWant = !this.lookWant && Math.random() < 0.5;
+      // なついているほど、よくこちらを見る
+      this.lookWant = !this.lookWant && Math.random() < 0.3 + 0.4 * this.fondness;
       this.lookTimer = this.lookWant ? 2 + Math.random() * 3 : 3 + Math.random() * 6;
       // カメラを見ているときに、ときどき「ゆっくりまばたき」をする（猫の「好きだよ」の合図）
-      if (this.lookWant && Math.random() < 0.35) this.slowBlink = 0.001;
+      if (this.lookWant && Math.random() < 0.15 + 0.5 * this.fondness) this.slowBlink = 0.001;
     }
     const allowed = lookAt && CAN_LOOK.has(this.actName);
     const want = allowed && this.lookWant ? 1 : 0;
@@ -376,6 +444,8 @@ export class Cat {
         close = Math.sin((1 - this.blink / 0.16) * Math.PI); // 閉じて開く
       }
     }
+    // 撫でられているあいだは、気持ちよさそうに目を細める
+    if (this.caressClip && this.actName.startsWith('Caress')) close = Math.max(close, 0.55);
     if (close <= 0) return;
     for (const lid of [this.bones.eyelidL, this.bones.eyelidR]) {
       lid.rotation.x = THREE.MathUtils.lerp(lid.rotation.x, LID_CLOSED, close);

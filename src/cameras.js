@@ -5,16 +5,17 @@
 // look … 横長の画面で見る先
 // tall … 縦長（スマホ縦向き）の画面で見る先。縦長だと上下が広く映るので少し下を向かせる
 // hfov … 横方向に映る角度（大きいほど広く映る）
+// spot … 呼んだとき・おやつを置いたときに猫が来る床の場所 [x, z]（画面の真ん中より少し下に映る所）
 
 import * as THREE from 'three';
 
 export const CAMERAS = [
-  { id: '01', name: 'リビング', pos: [1.7, 2.15, 1.7], look: [-0.45, 0.1, -0.45], tall: [-0.1, -0.35, -0.1], hfov: 82 },
-  { id: '02', name: '窓ぎわ', pos: [-1.85, 1.75, 1.2], look: [0.5, 0.35, -1.5], tall: [0.25, -0.1, -1.0], hfov: 76 },
-  { id: '03', name: '庭', pos: [3.9, 2.45, -2.4], look: [-0.6, 0, -5.4], tall: [-0.3, -0.4, -4.6], hfov: 88 },
-  { id: '04', name: '庭の奥', pos: [4.1, 2.1, -7.15], look: [-0.4, 0.5, -2.6], tall: [0.0, 0.1, -3.4], hfov: 80 },
-  { id: '05', name: 'ゆか', pos: [0.5, 0.42, 1.9], look: [-0.3, 0.22, -1.0], tall: [-0.25, 0.05, -0.6], hfov: 84 },
-  { id: '06', name: '天井', pos: [0.2, 2.42, 0.6], look: [0.0, 0, -0.4], tall: [0.0, 0, -0.1], hfov: 104 },
+  { id: '01', name: 'リビング', pos: [1.7, 2.15, 1.7], look: [-0.45, 0.1, -0.45], tall: [-0.1, -0.35, -0.1], hfov: 82, spot: [0.48, 0.48] },
+  { id: '02', name: '窓ぎわ', pos: [-1.85, 1.75, 1.2], look: [0.5, 0.35, -1.5], tall: [0.25, -0.1, -1.0], hfov: 76, spot: [-0.37, -0.5] },
+  { id: '03', name: '庭', pos: [3.9, 2.45, -2.4], look: [-0.6, 0, -5.4], tall: [-0.3, -0.4, -4.6], hfov: 88, spot: [1.7, -3.86] },
+  { id: '04', name: '庭の奥', pos: [4.1, 2.1, -7.15], look: [-0.4, 0.5, -2.6], tall: [0.0, 0.1, -3.4], hfov: 80, spot: [1.6, -4.63] },
+  { id: '05', name: 'ゆか', pos: [0.5, 0.42, 1.9], look: [-0.3, 0.22, -1.0], tall: [-0.25, 0.05, -0.6], hfov: 84, spot: [0.15, 0.45] },
+  { id: '06', name: '天井', pos: [0.2, 2.42, 0.6], look: [0.0, 0, -0.4], tall: [0.0, 0, -0.1], hfov: 104, spot: [0.1, -0.1] },
 ];
 
 const STORAGE_KEY = 'neko-iyashi.camera';
@@ -28,6 +29,15 @@ export class CameraRig {
 
   get current() {
     return CAMERAS[this.index];
+  }
+
+  // 今のカメラの前で、猫が来る場所 { zone, pos, face }
+  //   zone … 'inside'（部屋）か 'garden'（庭）  face … カメラの方を向く角度
+  get spot() {
+    const c = this.current;
+    const pos = new THREE.Vector3(c.spot[0], 0, c.spot[1]);
+    const face = Math.atan2(c.pos[0] - pos.x, c.pos[2] - pos.z);
+    return { zone: pos.z < -2.07 ? 'garden' : 'inside', pos, face };
   }
 
   next() {

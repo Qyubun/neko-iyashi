@@ -25,14 +25,24 @@
     <div id="hud">
       <div id="rec"><span id="rec-dot">●</span> REC</div>
       <div id="clock">----/--/-- --:--:--</div>
+      <!-- なつき度（ハート5個。灰色の上に、なつき度ぶんだけピンクを重ねる） -->
+      <div id="bond" aria-label="なつき度"><span class="empty">♥♥♥♥♥</span><span id="bond-fill">♥♥♥♥♥</span></div>
       <div id="cam-label">CAM 01 ・ リビング</div>
       <div id="cat-where"></div>
+      <div id="hint">猫をなぞってなでる</div>
+      <div id="toast"></div>
     </div>
 
     <!-- 下のボタン -->
     <div id="controls">
-      <button id="camera-btn" type="button">カメラ切替</button>
-      <button id="filter-btn" type="button">フィルター</button>
+      <div class="row">
+        <button id="call-btn" type="button">呼ぶ</button>
+        <button id="treat-btn" type="button">おやつ</button>
+      </div>
+      <div class="row">
+        <button id="camera-btn" type="button">カメラ切替</button>
+        <button id="filter-btn" type="button">フィルター</button>
+      </div>
     </div>
 
     <script type="module" src="/src/main.js"></script>

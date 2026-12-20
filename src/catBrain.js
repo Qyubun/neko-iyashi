@@ -5,6 +5,8 @@
 // 状態ごとに「続く時間」があり、時間が来たら確率表から次の状態を選ぶ
 // 歩くときは、部屋の中と庭のどちらへ行くかも決める（開いた窓を通って出入りする）
 // ときどき箱・家具・塀の上などへジャンプで乗り（perches）、上でくつろいでから飛び降りる
+// 呼ばれたら（気分となつき度しだいで）カメラの前へ来る。おやつを置くと食べに来る
+// 撫でられているあいだはその場にとどまるが、長く撫でられすぎると満足して離れていく
 // 見た目の動かし方は cat.js に任せ、ここでは「何をするか」「どこへ行くか」だけを決める
 
 import * as THREE from 'three';
@@ -16,6 +18,7 @@ const DURATION = {
   sleep: [20, 45],
   groom: [6, 12],
   sniff: [4, 9],
+  eat: [9, 12],
 };
 
 // 次の行動の確率（重み）。数字が大きいほど選ばれやすい
@@ -26,11 +29,12 @@ const NEXT = {
   sleep: { idle: 3, groom: 2, walk: 1 },
   groom: { idle: 2, sit: 2, walk: 2, sleep: 2 },
   sniff: { walk: 4, idle: 2, sit: 1 },
+  eat: { groom: 4, sit: 2, idle: 2 }, // 食べたあとは毛づくろいすることが多い
 };
 
-const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ', jump: 'ジャンプ' };
+const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ', jump: 'ジャンプ', eat: 'おやつ' };
 const PERCH_CHANCE = 0.3; // 歩いて行く先を「飛び乗れる場所」にする確率
-const POSE = { idle: 'stand', walk: 'stand', sit: 'sit', sleep: 'sleep', groom: 'groom', sniff: 'sniff' };
+const POSE = { idle: 'stand', walk: 'stand', sit: 'sit', sleep: 'sleep', groom: 'groom', sniff: 'sniff', eat: 'eat' };
 
 const WALK_SPEED = 0.32; // 歩く速さ（m/秒）
 // 向きを変える速さの上限（ラジアン/秒）。歩きながらは弧を描いて、止まっているときはその場で回る
@@ -72,10 +76,20 @@ function pickWeighted(table, mult = {}) {
 export class CatBrain {
   // world：部屋と庭の歩ける範囲・障害物・窓の通り道
   // getHour：今の時刻(0〜24)を返す関数
-  constructor(cat, world, getHour = () => 12) {
+  // getAffection：なつき度(0〜1)を返す関数
+  // getCallSpot：今見ているカメラの前の場所 { zone, pos, face } を返す関数
+  constructor(cat, world, getHour = () => 12, { getAffection = () => 0.2, getCallSpot = null } = {}) {
     this.cat = cat;
     this.world = world;
     this.getHour = getHour;
+    this.getAffection = getAffection;
+    this.getCallSpot = getCallSpot;
+    this.onEvent = null; // 'arrived'（呼ばれて来た）'ate'（食べ終えた）'enough'（撫でられて満足した）を知らせる先
+    this.petting = false; // 撫でられている最中か
+    this.petTime = 0; // 続けて撫でられた時間（秒）。長すぎると満足して離れる
+    this.goingForTreat = false; // おやつへ向かっている／食べている
+    this.pending = null; // ジャンプ中に頼まれたこと（着地してから行う）
+    this.afterDown = null; // 高い所から降りたあとに行うこと
     this.state = 'idle';
     this.timer = 3;
     this.path = []; // これから通る点の列（最後が目的地）
@@ -94,7 +108,7 @@ export class CatBrain {
 
   get label() {
     const on = this.perch ? `${PERCH_NAME[this.perch.id] ?? ''}の上・` : '';
-    return `${this.zone === 'garden' ? '庭' : '部屋'}・${on}${LABEL[this.state]}`;
+    return `${this.zone === 'garden' ? '庭' : '部屋'}・${on}${LABEL[this.state]}${this.petting ? '・なでられ中' : ''}`;
   }
 
   // 今の時刻での眠たさ（0〜1）。アプリを開いたとき寝ているかどうかに使う
@@ -112,6 +126,7 @@ export class CatBrain {
   // 次の状態へ移る
   enter(state) {
     this.state = state;
+    this.petting = false; // 姿勢が変わるときは撫でられるのも終わり（cat.setPose が後始末をする）
     if (state === 'walk') {
       this.#planTrip();
     } else {
@@ -121,6 +136,66 @@ export class CatBrain {
     }
     this.cat.setPose(POSE[state]);
     this.onChange?.(state);
+  }
+
+  // ===== 触れ合い =====
+
+  // 「呼ぶ」ボタン：気分となつき度しだいで、カメラの前まで来る
+  // 戻り値：'come'（来る）'ignore'（ちらっと見るだけ）'sleeping'（寝ていて気づかない）'busy'（おやつに夢中）
+  call(spot) {
+    if (this.goingForTreat) return 'busy';
+    const a = this.getAffection();
+    const asleep = this.state === 'sleep';
+    const chance = asleep ? 0.15 + 0.45 * a : 0.45 + 0.5 * a;
+    if (Math.random() > chance) {
+      if (!asleep && this.state !== 'jump') this.cat.attend(1.5); // ちらっとこちらを見るだけ
+      return asleep ? 'sleeping' : 'ignore';
+    }
+    this.#approach(spot, { face: spot.face, action: 'sit', extra: 4 + 8 * a, attend: 8, called: true });
+    return 'come';
+  }
+
+  // 「おやつ」ボタン：置いた場所へ食べに来る（寝ていても起きてくる）
+  treat(spot) {
+    if (this.goingForTreat) return 'busy';
+    this.goingForTreat = true;
+    this.#approach(spot, { face: spot.face, action: 'eat' });
+    return 'come';
+  }
+
+  // 今撫でられる状態か（歩いている・ジャンプしている・食べているときは撫でられない）
+  get canPet() {
+    return ['idle', 'sit', 'sleep'].includes(this.state) && this.cat.ready && !this.cat.jumping;
+  }
+
+  // 撫で始めた(true)／やめた(false)
+  setPetting(on) {
+    if (on === this.petting) return this.petting;
+    if (on && !this.canPet) return false;
+    this.petting = on;
+    this.cat.setCaress(on); // 横向きに丸まって寝ているときは、起きずに寝たまま撫でられる
+    this.onChange?.(this.state);
+    return on;
+  }
+
+  // spot へ向かう。ジャンプ中なら着地してから、高い所にいたら降りてから
+  #approach(spot, arrival) {
+    // （着地した直後の処理の中では jumpPlan が空になっているので、そのまま向かってよい）
+    if (this.state === 'jump' && this.jumpPlan) {
+      this.pending = () => this.#approach(spot, arrival);
+      return;
+    }
+    if (this.perch) {
+      this.afterDown = () => this.#approach(spot, arrival);
+      this.#leavePerch();
+      return;
+    }
+    this.state = 'walk';
+    this.petting = false;
+    this.arrival = arrival;
+    this.#buildPath(spot.zone, spot.pos.clone());
+    this.cat.setPose('stand');
+    this.onChange?.('walk');
   }
 
   // ===== どこへ行くかを決める =====
@@ -135,7 +210,12 @@ export class CatBrain {
     // 行き先の場所と、着いたらやること
     let target;
     this.arrival = null;
-    if (dest === 'inside' && Math.random() < 0.25) {
+    const visit = this.getCallSpot?.();
+    if (visit && visit.zone === dest && Math.random() < 0.15 * this.getAffection()) {
+      // なついていると、呼ばなくても自分からカメラの前へ来てこちらを見る
+      target = visit.pos.clone();
+      this.arrival = { face: visit.face, action: 'sit', extra: 4, attend: 6 };
+    } else if (dest === 'inside' && Math.random() < 0.25) {
       // 窓ぎわに座って庭を眺める
       target = new THREE.Vector3(0.88, 0, -1.55);
       this.arrival = { face: Math.PI, action: 'sit', extra: 8 };
@@ -152,7 +232,13 @@ export class CatBrain {
       this.arrival = { face: spot.face, action: spot.action, extra: spot.action === 'sleep' ? 15 : 0 };
     }
 
-    // 通り道を組み立てる（違う場所へ行くときは窓を通る）
+    this.#buildPath(dest, target);
+  }
+
+  // 今いる所から dest（'inside'／'garden'）の target までの通り道を組み立てる
+  // 違う場所へ行くときは窓を通る。target が無ければ、ほどよい場所を選ぶ
+  #buildPath(dest, target) {
+    const from = this.zone;
     const door = this.world.door;
     const pos = this.cat.root.position.clone();
     if (dest !== from) {
@@ -207,6 +293,7 @@ export class CatBrain {
     const to = p.down;
     const pos = this.cat.root.position;
     this.state = 'walk';
+    this.petting = false;
     this.path = [];
     this.arrival = { face: Math.atan2(to.x - pos.x, to.z - pos.z), jumpDown: p };
     this.cat.setPose('stand'); // 座っていたり寝ていたりしたら、まず立ち上がる
@@ -270,6 +357,12 @@ export class CatBrain {
       } else if (!this.cat.jumping) {
         this.jumpPlan = null;
         j.done();
+        // ジャンプ中に呼ばれていたら、着地してから向かう
+        if (this.pending) {
+          const f = this.pending;
+          this.pending = null;
+          f();
+        }
       }
       return;
     }
@@ -303,8 +396,27 @@ export class CatBrain {
 
     this.speed += (0 - this.speed) * Math.min(1, dt * 6);
     this.turnRate += (0 - this.turnRate) * Math.min(1, dt * 6);
+
+    // 撫でられているあいだは、その場にとどまる
+    // ただし続けて撫でられすぎると満足して離れていく（なついているほど長く撫でさせてくれる）
+    if (this.petting) {
+      this.petTime += dt;
+      if (this.petTime > 20 + 50 * this.getAffection()) {
+        this.petTime = 0;
+        this.onEvent?.('enough');
+        if (this.perch) this.#leavePerch();
+        else this.enter('walk');
+      }
+      return;
+    }
+    this.petTime = Math.max(0, this.petTime - dt * 0.5); // 撫でていないと、だんだん落ち着く
+
     this.timer -= dt;
     if (this.timer <= 0) {
+      if (this.state === 'eat') {
+        this.goingForTreat = false;
+        this.onEvent?.('ate');
+      }
       if (this.perch) this.#leavePerch(); // 高い所にいるときは、まず降りる
       else this.enter(this.#pickNext(this.state));
     }
@@ -343,6 +455,12 @@ export class CatBrain {
       this.#startJump(p.down, { up: false, clear: 0.05 }, () => {
         if (p.downTo) {
           this.#onPerch(this.#perchById(p.downTo), { leaving: true });
+        } else if (this.afterDown) {
+          // 呼ばれて降りてきたので、そのまま向かう
+          this.perch = null;
+          const f = this.afterDown;
+          this.afterDown = null;
+          f();
         } else {
           this.perch = null;
           this.enter(this.#pickNext('walk'));
@@ -351,6 +469,8 @@ export class CatBrain {
     } else if (a?.action) {
       this.enter(a.action);
       this.timer += a.extra ?? 0;
+      if (a.attend) this.cat.attend(a.attend); // カメラの前に来たら、こちらをじっと見る
+      if (a.called) this.onEvent?.('arrived');
     } else {
       this.enter(this.#pickNext('walk'));
     }

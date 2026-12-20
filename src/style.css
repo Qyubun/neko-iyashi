@@ -64,6 +64,7 @@ body {
 
 #scene {
   transition: filter 0.4s;
+  touch-action: none; /* 猫をなぞるとき、画面がスクロールや拡大をしないように */
 }
 
 /* ===== フィルターごとの設定（body に付けるクラスで切り替える） ===== */
@@ -164,7 +165,7 @@ body.switching #noise {
 }
 
 #cam-label {
-  bottom: calc(env(safe-area-inset-bottom) + 70px);
+  bottom: calc(env(safe-area-inset-bottom) + 118px);
   left: calc(env(safe-area-inset-left) + 16px);
   font-size: 0.8em;
   opacity: 0.85;
@@ -172,7 +173,7 @@ body.switching #noise {
 
 #cat-where {
   position: absolute;
-  bottom: calc(env(safe-area-inset-bottom) + 70px);
+  bottom: calc(env(safe-area-inset-bottom) + 118px);
   right: calc(env(safe-area-inset-right) + 16px);
   font-size: 0.8em;
   opacity: 0;
@@ -190,8 +191,93 @@ body.switching #noise {
   right: 0;
   bottom: calc(env(safe-area-inset-bottom) + 14px);
   display: flex;
+  flex-direction: column; /* 上の段：触れ合い、下の段：カメラとフィルター */
+  align-items: center;
+  gap: 8px;
+}
+
+#controls .row {
+  display: flex;
   justify-content: center;
   gap: 10px;
+}
+
+/* おやつを待っている間は、押せない感じに薄くする */
+#controls button.waiting {
+  opacity: 0.55;
+}
+
+/* ===== なつき度のハート ===== */
+
+#bond {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 40px);
+  right: calc(env(safe-area-inset-right) + 16px);
+  font-size: 0.85em;
+  letter-spacing: 0.15em;
+}
+#bond .empty {
+  color: rgba(255, 255, 255, 0.35);
+}
+/* 灰色のハートの上に重ねて、幅でなつき度ぶんだけ見せる */
+#bond-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: #ff7fa8;
+  transition: width 0.6s;
+}
+
+/* ===== ひとこと・撫で方の案内 ===== */
+
+#toast,
+#hint {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 0.8em;
+  opacity: 0;
+  transition: opacity 0.5s;
+}
+#toast {
+  bottom: calc(env(safe-area-inset-bottom) + 150px);
+  background: rgba(0, 0, 0, 0.45);
+  padding: 6px 12px;
+  border-radius: 999px;
+}
+/* 案内は、カメラの前に来た猫と重ならないよう画面の上の方に出す */
+#hint {
+  top: calc(env(safe-area-inset-top) + 44px);
+}
+#toast.visible {
+  opacity: 1;
+}
+#hint.visible {
+  opacity: 0.75;
+}
+
+/* 撫でたときに浮かぶハート */
+.heart {
+  position: fixed;
+  pointer-events: none;
+  color: #ff7fa8;
+  font-size: 22px;
+  text-shadow: 0 0 4px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%);
+  animation: heart-up 1.3s ease-out forwards;
+}
+@keyframes heart-up {
+  from {
+    opacity: 1;
+    margin-top: 0;
+  }
+  to {
+    opacity: 0;
+    margin-top: -60px;
+  }
 }
 
 #controls button {
