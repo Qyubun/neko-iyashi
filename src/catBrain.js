@@ -4,6 +4,7 @@
 //   idle(待機) / walk(歩く) / sit(座る) / sleep(寝る) / groom(毛づくろい) / sniff(においを嗅ぐ)
 // 状態ごとに「続く時間」があり、時間が来たら確率表から次の状態を選ぶ
 // 歩くときは、部屋の中と庭のどちらへ行くかも決める（開いた窓を通って出入りする）
+// ときどき箱・家具・塀の上などへジャンプで乗り（perches）、上でくつろいでから飛び降りる
 // 見た目の動かし方は cat.js に任せ、ここでは「何をするか」「どこへ行くか」だけを決める
 
 import * as THREE from 'three';
@@ -27,11 +28,14 @@ const NEXT = {
   sniff: { walk: 4, idle: 2, sit: 1 },
 };
 
-const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ' };
+const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ', jump: 'ジャンプ' };
+const PERCH_CHANCE = 0.3; // 歩いて行く先を「飛び乗れる場所」にする確率
 const POSE = { idle: 'stand', walk: 'stand', sit: 'sit', sleep: 'sleep', groom: 'groom', sniff: 'sniff' };
 
 const WALK_SPEED = 0.32; // 歩く速さ（m/秒）
-const TURN_SPEED = 2.6; // 向きを変える速さ
+// 向きを変える速さの上限（ラジアン/秒）。歩きながらは弧を描いて、止まっているときはその場で回る
+const TURN_WALKING = 1.9;
+const TURN_IN_PLACE = 2.1;
 
 const isNight = (h) => h >= 21 || h < 5;
 const isDaytime = (h) => h >= 8 && h < 16;
@@ -51,6 +55,9 @@ function timeMultiplier(hour, zone) {
   }
   return m;
 }
+
+// ラベル表示用の名前
+const PERCH_NAME = { box: '箱', sofa: 'ソファ', tower1: 'タワー', tower2: 'タワー', fenceBack: '塀', fenceRight: '塀' };
 
 function pickWeighted(table, mult = {}) {
   const entries = Object.entries(table).map(([name, w]) => [name, w * (mult[name] ?? 1)]);
@@ -74,7 +81,10 @@ export class CatBrain {
     this.path = []; // これから通る点の列（最後が目的地）
     this.arrival = null; // 目的地に着いたら { face: 向き, action: 次の行動, extra: 延長秒 }
     this.speed = 0;
+    this.turnRate = 0; // 今の回る速さ（ラジアン/秒、プラスで左回り）。体のしなりにも使う
     this.onChange = null; // 状態が変わったときに知らせる先（画面表示用）
+    this.perch = null; // 今乗っている場所（床や地面にいるときは null）
+    this.jumpPlan = null; // これから飛ぶジャンプ
   }
 
   // 今いる場所：'inside'（部屋） か 'garden'（庭）
@@ -83,7 +93,8 @@ export class CatBrain {
   }
 
   get label() {
-    return `${this.zone === 'garden' ? '庭' : '部屋'}・${LABEL[this.state]}`;
+    const on = this.perch ? `${PERCH_NAME[this.perch.id] ?? ''}の上・` : '';
+    return `${this.zone === 'garden' ? '庭' : '部屋'}・${on}${LABEL[this.state]}`;
   }
 
   // 今の時刻での眠たさ（0〜1）。アプリを開いたとき寝ているかどうかに使う
@@ -128,6 +139,12 @@ export class CatBrain {
       // 窓ぎわに座って庭を眺める
       target = new THREE.Vector3(0.88, 0, -1.55);
       this.arrival = { face: Math.PI, action: 'sit', extra: 8 };
+    } else if (Math.random() < PERCH_CHANCE && this.#groundPerches(dest).length) {
+      // 飛び乗れる場所へ行く（着いたらジャンプ）
+      const list = this.#groundPerches(dest);
+      const perch = list[Math.floor(Math.random() * list.length)];
+      target = perch.base.clone();
+      this.arrival = { face: perch.face, perch };
     } else if (dest === 'garden' && Math.random() < 0.55) {
       const spots = this.world.garden.spots.filter((s) => !s.dayOnly || isDaytime(hour));
       const spot = spots[Math.floor(Math.random() * spots.length)];
@@ -147,6 +164,53 @@ export class CatBrain {
       target ??= this.#randomSpot(dest, pos);
       this.path = this.#route(pos, target, dest);
     }
+  }
+
+  // 床や地面から直接飛び乗れる場所（夜の塀の上は行かない）
+  #groundPerches(zone) {
+    const night = isNight(this.getHour());
+    return this.world.perches.filter((p) => p.zone === zone && p.base && !(night && zone === 'garden'));
+  }
+
+  #perchById(id) {
+    return this.world.perches.find((p) => p.id === id);
+  }
+
+  // ===== ジャンプ =====
+  // 立ち上がってから to へ飛ぶ。着地したら done を呼ぶ
+  #startJump(to, opts, done) {
+    this.state = 'jump';
+    this.speed = 0;
+    this.jumpPlan = { to, opts, done, started: false };
+    this.cat.setPose('stand');
+    this.onChange?.('jump');
+  }
+
+  // 飛び乗った場所で：向き直ってから、くつろぐ（または、さらに上の段へ）
+  #onPerch(perch, { leaving = false } = {}) {
+    this.perch = perch;
+    this.state = 'walk'; // 向き直りは「その場で歩く」処理を使う
+    this.path = [];
+    const next = perch.next && !leaving && Math.random() < 0.6 ? this.#perchById(perch.next) : null;
+    if (next) {
+      this.arrival = { face: next.face, perch: next };
+    } else if (leaving) {
+      this.arrival = { face: perch.faceTop, action: 'idle', extra: -3 }; // 少しだけ止まって、また降りる
+    } else {
+      this.arrival = { face: perch.faceTop, action: pickWeighted(perch.actions) };
+    }
+  }
+
+  // 乗っている場所から降りる：降りる先の方を向いてから飛ぶ
+  #leavePerch() {
+    const p = this.perch;
+    const to = p.down;
+    const pos = this.cat.root.position;
+    this.state = 'walk';
+    this.path = [];
+    this.arrival = { face: Math.atan2(to.x - pos.x, to.z - pos.z), jumpDown: p };
+    this.cat.setPose('stand'); // 座っていたり寝ていたりしたら、まず立ち上がる
+    this.onChange?.('walk');
   }
 
   // 線分 a→b が障害物にぶつからないか（10か所を調べる）
@@ -194,10 +258,27 @@ export class CatBrain {
   update(dt) {
     const root = this.cat.root;
 
+    if (this.state === 'jump') {
+      this.turnRate = 0;
+      const j = this.jumpPlan;
+      if (!j.started) {
+        // 立った姿勢になってから踏み切る
+        if (this.cat.canMove) {
+          this.cat.jump(j.to, j.opts);
+          j.started = true;
+        }
+      } else if (!this.cat.jumping) {
+        this.jumpPlan = null;
+        j.done();
+      }
+      return;
+    }
+
     if (this.state === 'walk') {
       // 座っている・寝ているところから立ち上がる途中は、まだ動かない
       if (!this.cat.canMove) {
         this.speed = 0;
+        this.turnRate = 0;
         return;
       }
       const next = this.path[0];
@@ -207,11 +288,12 @@ export class CatBrain {
       const dist = to.length();
       // 目的地の方へ向きを変える（正面は +z なので atan2(x, z)）
       const want = Math.atan2(to.x, to.z);
-      root.rotation.y = turnToward(root.rotation.y, want, TURN_SPEED * dt);
-      // 向きがだいたい合ってから歩き出す
-      const facingError = Math.abs(angleDiff(root.rotation.y, want));
-      const targetSpeed = facingError < 0.6 ? WALK_SPEED : 0.05;
-      this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 4);
+      const moving = this.speed > 0.1;
+      const facingError = this.#steer(dt, want, moving ? TURN_WALKING : TURN_IN_PLACE);
+      // ずれが小さければ歩きながら弧を描いて曲がる（少し速度を落とす）
+      // 真後ろのように大きくずれていたら、立ち止まって足を踏み替えながら向きを変える
+      const targetSpeed = facingError < 0.5 ? WALK_SPEED : facingError < 1.5 ? WALK_SPEED * 0.55 : 0;
+      this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 3);
       const step = Math.min(dist, this.speed * dt);
       root.position.x += Math.sin(root.rotation.y) * step;
       root.position.z += Math.cos(root.rotation.y) * step;
@@ -220,8 +302,24 @@ export class CatBrain {
     }
 
     this.speed += (0 - this.speed) * Math.min(1, dt * 6);
+    this.turnRate += (0 - this.turnRate) * Math.min(1, dt * 6);
     this.timer -= dt;
-    if (this.timer <= 0) this.enter(this.#pickNext(this.state));
+    if (this.timer <= 0) {
+      if (this.perch) this.#leavePerch(); // 高い所にいるときは、まず降りる
+      else this.enter(this.#pickNext(this.state));
+    }
+  }
+
+  // want の方へ向きを変える。回る速さは急に変えず、だんだん上げてだんだん緩める
+  // （急に回り始めたり止まったりすると、機械のように見えるため）
+  // 戻り値：まだ残っている向きのずれ（ラジアン）
+  #steer(dt, want, maxRate) {
+    const root = this.cat.root;
+    const err = angleDiff(root.rotation.y, want);
+    const target = THREE.MathUtils.clamp(err * 2.8, -maxRate, maxRate);
+    this.turnRate += (target - this.turnRate) * Math.min(1, dt * 4);
+    root.rotation.y += this.turnRate * dt;
+    return Math.abs(err);
   }
 
   // 目的地に着いたとき：向きを合わせてから、決めておいた行動へ
@@ -229,12 +327,28 @@ export class CatBrain {
     const root = this.cat.root;
     this.speed += (0 - this.speed) * Math.min(1, dt * 6);
     const a = this.arrival;
-    if (a?.face !== undefined && Math.abs(angleDiff(root.rotation.y, a.face)) > 0.1) {
-      root.rotation.y = turnToward(root.rotation.y, a.face, TURN_SPEED * dt);
+    if (a?.face !== undefined && (Math.abs(angleDiff(root.rotation.y, a.face)) > 0.08 || Math.abs(this.turnRate) > 0.15)) {
+      this.#steer(dt, a.face, TURN_IN_PLACE); // その場で足を踏み替えながら向きを変える
       return;
     }
     this.speed = 0;
-    if (a?.action) {
+    this.turnRate = 0;
+    if (a?.perch) {
+      // 飛び乗る
+      const perch = a.perch;
+      this.#startJump(perch.top, { up: true, clear: perch.clear }, () => this.#onPerch(perch));
+    } else if (a?.jumpDown) {
+      // 飛び降りる（降りた先が下の段なら、そこで少し止まってからまた降りる）
+      const p = a.jumpDown;
+      this.#startJump(p.down, { up: false, clear: 0.05 }, () => {
+        if (p.downTo) {
+          this.#onPerch(this.#perchById(p.downTo), { leaving: true });
+        } else {
+          this.perch = null;
+          this.enter(this.#pickNext('walk'));
+        }
+      });
+    } else if (a?.action) {
       this.enter(a.action);
       this.timer += a.extra ?? 0;
     } else {
@@ -246,9 +360,4 @@ export class CatBrain {
 // 角度の差を -π〜π にそろえる（359°と1°の差を2°と考えるため）
 function angleDiff(a, b) {
   return Math.atan2(Math.sin(b - a), Math.cos(b - a));
-}
-
-function turnToward(current, goal, maxStep) {
-  const d = angleDiff(current, goal);
-  return current + THREE.MathUtils.clamp(d, -maxStep, maxStep);
 }

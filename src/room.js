@@ -139,7 +139,7 @@ export function createRoom() {
   group.add(rug);
 
   // ---- 段ボール箱（上が開いている） ----
-  const cbox = createCardboardBox(0.55, 0.32, 0.42);
+  const cbox = createCardboardBox(0.7, 0.3, 0.55); // 猫がすっぽり入れる大きさ
   cbox.position.set(-1.35, 0, -1.3);
   cbox.rotation.y = 0.25;
   group.add(cbox);
@@ -149,7 +149,16 @@ export function createRoom() {
     // 猫が歩ける範囲（部屋の中）
     bounds: { minX: -HALF + 0.3, maxX: HALF - 0.3, minZ: -HALF + 0.3, maxZ: HALF - 0.3 },
     // 猫が入れない場所（箱）
-    obstacles: [{ minX: -1.75, maxX: -0.95, minZ: -1.7, maxZ: -0.9 }],
+    obstacles: [{ minX: -1.82, maxX: -0.88, minZ: -1.76, maxZ: -0.84 }],
+    // 猫が飛び乗れる場所（書き方は furniture.js の説明を参照）
+    // 段ボール箱：手前から中へ飛び込み、中で座ったり丸まって寝たりする
+    perches: [
+      {
+        id: 'box', zone: 'inside', base: new THREE.Vector3(-1.18, 0, -0.62), top: new THREE.Vector3(-1.35, 0.01, -1.3),
+        face: 0.25 - Math.PI, faceTop: 0.25 + Math.PI / 2, clear: 0.6, // 中では箱の長い辺に沿って（部屋の方を）向く
+        actions: { sleep: 2, sit: 3 }, down: new THREE.Vector3(-1.16, 0, -0.55),
+      },
+    ],
   };
 }
 

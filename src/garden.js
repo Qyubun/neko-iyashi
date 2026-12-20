@@ -140,6 +140,20 @@ export function createGarden() {
     obstacles,
     // 猫が庭で歩ける範囲
     bounds: { minX: -FENCE_X + 0.35, maxX: FENCE_X - 0.35, minZ: FENCE_Z + 0.4, maxZ: HOUSE_Z - 0.3 },
+    // 猫が飛び乗れる場所：塀の上（書き方は furniture.js の説明を参照）
+    // 塀に向かって飛び乗り、上で庭の方へ向き直って座る
+    perches: [
+      {
+        id: 'fenceBack', zone: 'garden', base: new THREE.Vector3(-1.0, 0, -6.95), top: new THREE.Vector3(-1.0, fenceH, -7.5),
+        face: Math.PI, faceTop: 0, clear: 0.12,
+        actions: { sit: 3, idle: 1, groom: 1 }, down: new THREE.Vector3(-1.0, 0, -6.85),
+      },
+      {
+        id: 'fenceRight', zone: 'garden', base: new THREE.Vector3(3.95, 0, -5.0), top: new THREE.Vector3(FENCE_X, fenceH, -5.0),
+        face: Math.PI / 2, faceTop: -Math.PI / 2, clear: 0.12,
+        actions: { sit: 3, idle: 1, groom: 1 }, down: new THREE.Vector3(3.85, 0, -5.0),
+      },
+    ],
     // 猫が好んで行く場所と、そこでやること
     spots: [
       { name: 'デッキでひなたぼっこ', pos: new THREE.Vector3(1.9, 0, -2.75), face: 0.6, action: 'sleep', dayOnly: true },

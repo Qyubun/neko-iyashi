@@ -13,7 +13,8 @@ Lie_belly_start Lie_belly_loop_1 Lie_belly_loop_2 Lie_belly_loop_3 Lie_belly_sle
 Trans_LieBelly_Sit Trans_LieSide_Sit Trans_Sit_LieBelly Trans_Sit_LieSide
 Lick Scratching SharpenClaws_Horiz SharpenClaws_Vert Caress_idle Caress_sit Caress_lie
 Eating Drinking EatDrink_start EatDrink_end CrouchIdle_start CrouchIdle_loop_1 CrouchIdle_loop_2 CrouchIdle_end Crouch_F_IP
-JumpStart_Up JumpAir_up JumpUp1_end_IP JumpUp2_end_IP JumpUp3_end_IP JumpStart_Down_IP JumpAir_low JumpLand JumpPlace_IP""".split()
+JumpStart_Up JumpAir_up JumpUp1_end_IP JumpUp2_end_IP JumpUp3_end_IP JumpStart_Down_IP JumpAir_low JumpLand JumpPlace_IP
+JumpAir_up_F JumpAir_high JumpAir_high_F JumpAir_low_F JumpAir_horiz JumpStart_F_IP JumpLand_F_IP JumpLand_Place JumpFw_IP JumpStart_place_IP""".split()
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.fbx(filepath=fbx)
 arm = next(o for o in bpy.data.objects if o.type=='ARMATURE')

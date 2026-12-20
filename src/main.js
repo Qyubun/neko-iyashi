@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import './style.css';
 import { createRoom, DOOR_PATH } from './room.js';
 import { createGarden } from './garden.js';
+import { createFurniture } from './furniture.js';
 import { Cat } from './cat.js';
 import { CatBrain } from './catBrain.js';
 import { CameraRig } from './cameras.js';
@@ -30,13 +31,17 @@ const room = createRoom();
 scene.add(room.group);
 const garden = createGarden();
 scene.add(garden.group);
+const furniture = createFurniture();
+scene.add(furniture.group);
 const daylight = createDaylight(scene);
 
 // 猫が知っておく世界：部屋と庭それぞれの歩ける範囲・障害物と、窓の通り道
 const world = {
-  inside: { bounds: room.bounds, obstacles: room.obstacles },
+  inside: { bounds: room.bounds, obstacles: [...room.obstacles, ...furniture.obstacles] },
   garden: { bounds: garden.bounds, obstacles: garden.obstacles, spots: garden.spots },
   door: DOOR_PATH,
+  // 猫が飛び乗れる場所（箱・家具・塀の上）
+  perches: [...room.perches, ...furniture.perches, ...garden.perches],
 };
 
 // ---- 猫 ----
@@ -70,7 +75,8 @@ const catPoint = new THREE.Vector3();
 const raycaster = new THREE.Raycaster();
 const wallMeshes = room.group.children.filter((m) => m.isMesh);
 function isCatOnScreen() {
-  catPoint.copy(cat.root.position).setY(0.15);
+  catPoint.copy(cat.root.position);
+  catPoint.y += 0.15; // 体の真ん中あたり（家具や塀の上にいるときはその高さ）
   projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   frustum.setFromProjectionMatrix(projScreen);
   if (!frustum.containsPoint(catPoint)) return false;
@@ -117,7 +123,7 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1); // タブを裏にしたあとの大ジャンプを防ぐ
   const t = clock.elapsedTime;
   brain.update(dt);
-  cat.update(dt, t, { walkSpeed: brain.speed, lookAt: camera.position });
+  cat.update(dt, t, { walkSpeed: brain.speed, turnRate: brain.turnRate, lookAt: camera.position });
   updateNoise(dt);
   showCatWhere(isCatOnScreen() ? null : brain.zone);
   irLight.position.copy(camera.position);
