@@ -40,6 +40,14 @@ const POSES = {
     tailBase: -0.25, tailBend: 0.02, tailCurl: 0.22, tailSway: 0.0,
     eyeOpen: 0, breath: 0.016,
   },
+  // においを嗅ぐ：立ったまま頭を下げる
+  sniff: {
+    bodyY: 0.235, bodyPitch: 0.12, bodyZ: 0, bodyRoll: 0,
+    headPitch: 1.05, headYaw: 0,
+    frontAngle: -0.12, frontLen: 0.98, rearAngle: -0.05, rearLen: 1.05, pawRaise: 0,
+    tailBase: 0.75, tailBend: -0.07, tailCurl: 0, tailSway: 0.3,
+    eyeOpen: 0.85, breath: 0.008,
+  },
   groom: {
     bodyY: 0.19, bodyPitch: -0.7, bodyZ: -0.05, bodyRoll: 0,
     headPitch: 1.05, headYaw: -0.25,
@@ -313,7 +321,8 @@ export class Cat {
     }
     const awake = this.poseName === 'stand' || this.poseName === 'sit';
     this.curLook = (this.curLook ?? 0) + ((awake ? this.lookYaw : 0) - (this.curLook ?? 0)) * k;
-    const lick = this.poseName === 'groom' ? Math.sin(time * 9) * 0.08 : 0; // 毛づくろいでなめる動き
+    let lick = this.poseName === 'groom' ? Math.sin(time * 9) * 0.08 : 0; // 毛づくろいでなめる動き
+    if (this.poseName === 'sniff') lick = Math.sin(time * 5) * 0.05 + Math.sin(time * 1.3) * 0.08; // くんくん
     this.neck.rotation.set(p.headPitch * 0.4, (p.headYaw + this.curLook) * 0.5, 0);
     this.head.rotation.set(p.headPitch * 0.6 + lick, (p.headYaw + this.curLook) * 0.5, 0);
     if (this.poseName === 'groom') this.legs.fr.pivot.rotation.x += Math.sin(time * 9) * 0.06;

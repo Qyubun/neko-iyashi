@@ -24,6 +24,16 @@ export function showCamera(cam, withStatic = true) {
   setTimeout(() => document.body.classList.remove('switching'), 280);
 }
 
+// ---- 猫が画面に映っていないときの案内 ----
+const whereEl = document.getElementById('cat-where');
+let whereShown;
+export function showCatWhere(zone) {
+  if (zone === whereShown) return;
+  whereShown = zone;
+  whereEl.textContent = zone ? `猫は${zone === 'garden' ? '庭' : '部屋'}にいます` : '';
+  whereEl.classList.toggle('visible', !!zone);
+}
+
 // ---- フィルター ----
 // name はCSSのクラス名（style.css の body.filter-○○）と対応している
 // オート：昼や照明が点いているときはペットカメラ、暗いときは暗視に自動で切り替える

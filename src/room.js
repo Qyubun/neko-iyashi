@@ -1,163 +1,168 @@
-// 部屋を組み立てるファイル
-// 床・壁2面・窓・ラグ・段ボール箱を置き、猫が歩ける範囲もここで決める
+// 家（リビングの部屋と、庭側の外壁・屋根）を組み立てるファイル
+// 奥の壁には床まである大きな窓（掃き出し窓）があり、半分開いているので猫が庭へ出入りできる
 //
 // 座標の決まり（単位はメートル）
-//   x：左(-) ← → 右(+)   y：下(0=床) ↑ 上   z：奥(-) ← → 手前(+)
-//   部屋は x と z が -2〜2 の 4m 四方。奥の壁は z=-2、左の壁は x=-2
+//   x：左(-) ← → 右(+)   y：下(0=床) ↑ 上   z：庭側(-) ← → 手前(+)
+//   部屋は x と z が -2〜2 の 4m 四方。奥の壁(z=-2)の向こうが庭
 
 import * as THREE from 'three';
-import {
-  woodFloorTexture,
-  wallTexture,
-  cardboardTexture,
-  rugTexture,
-  windowViewTexture,
-} from './textures.js';
+import { woodFloorTexture, wallTexture, cardboardTexture, rugTexture, sidingTexture } from './textures.js';
 
 export const ROOM_SIZE = 4;
 export const ROOM_HEIGHT = 2.5;
 const HALF = ROOM_SIZE / 2;
+const WALL_T = 0.15; // 壁の厚さ
+const OUT_Z = -HALF - WALL_T; // 外壁の面の位置
+
+// 掃き出し窓の位置：x0〜x1、高さ h。右半分が開いている
+export const DOOR = { x0: -0.2, x1: 1.2, h: 1.95, openX0: 0.56 };
+// 猫が通るときの通り道（部屋側の点と庭側の点）
+export const DOOR_PATH = {
+  inside: new THREE.Vector3(0.88, 0, -1.5),
+  outside: new THREE.Vector3(0.88, 0, -2.6),
+};
 
 export function createRoom() {
   const group = new THREE.Group();
 
-  // ---- 床 ----
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(ROOM_SIZE, ROOM_SIZE),
-    new THREE.MeshStandardMaterial({ map: woodFloorTexture(), roughness: 0.55 }),
-  );
-  floor.rotation.x = -Math.PI / 2; // 立っている板を寝かせて床にする
-  floor.receiveShadow = true;
-  group.add(floor);
-
-  // ---- 壁（奥と左） ----
-  const wallMat = new THREE.MeshStandardMaterial({ map: wallTexture(), roughness: 0.95 });
-
-  // 奥の壁は窓の穴をあけたいので、窓の周りを4枚の板で作る
-  const win = { x: 0.3, y: 0.75, w: 1.3, h: 1.05 }; // 窓の中心x・下端y・幅・高さ
-  const backWall = new THREE.Group();
-  const addWallPiece = (cx, cy, w, h) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat);
-    m.position.set(cx, cy, -HALF);
+  const plane = (w, h, mat, pos, rotY = 0, rotX = 0) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    m.position.set(...pos);
+    m.rotation.set(rotX, rotY, 0);
     m.receiveShadow = true;
-    backWall.add(m);
+    m.castShadow = true; // 壁が日差しをさえぎる（光は窓からだけ入る）
+    group.add(m);
+    return m;
   };
-  const winL = win.x - win.w / 2;
-  const winR = win.x + win.w / 2;
-  const winT = win.y + win.h;
-  addWallPiece((-HALF + winL) / 2, ROOM_HEIGHT / 2, winL + HALF, ROOM_HEIGHT); // 窓の左
-  addWallPiece((winR + HALF) / 2, ROOM_HEIGHT / 2, HALF - winR, ROOM_HEIGHT); // 窓の右
-  addWallPiece(win.x, win.y / 2, win.w, win.y); // 窓の下
-  addWallPiece(win.x, (winT + ROOM_HEIGHT) / 2, win.w, ROOM_HEIGHT - winT); // 窓の上
-  group.add(backWall);
+  const box = (w, h, d, mat, pos, cast = true) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(...pos);
+    m.castShadow = cast;
+    m.receiveShadow = true;
+    group.add(m);
+    return m;
+  };
 
-  const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_SIZE, ROOM_HEIGHT), wallMat);
-  leftWall.rotation.y = Math.PI / 2;
-  leftWall.position.set(-HALF, ROOM_HEIGHT / 2, 0);
-  leftWall.receiveShadow = true;
-  group.add(leftWall);
+  // ---- 床 ----
+  const floor = plane(ROOM_SIZE, ROOM_SIZE, new THREE.MeshStandardMaterial({ map: woodFloorTexture(), roughness: 0.55 }), [0, 0, 0], 0, -Math.PI / 2);
+  floor.castShadow = false;
 
-  // カメラ側の壁（右と手前）と天井。カメラの横に少し映り込むので、黒く抜けないように置く
-  const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_SIZE, ROOM_HEIGHT), wallMat);
-  rightWall.rotation.y = -Math.PI / 2;
-  rightWall.position.set(HALF, ROOM_HEIGHT / 2, 0);
-  group.add(rightWall);
-  const frontWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_SIZE, ROOM_HEIGHT), wallMat);
-  frontWall.rotation.y = Math.PI;
-  frontWall.position.set(0, ROOM_HEIGHT / 2, HALF);
-  group.add(frontWall);
-  const ceiling = new THREE.Mesh(
-    new THREE.PlaneGeometry(ROOM_SIZE, ROOM_SIZE),
-    new THREE.MeshBasicMaterial({ color: '#8f8a82' }), // 天井は照明で白飛びしないよう、明るさ固定
-  );
-  ceiling.rotation.x = Math.PI / 2;
-  ceiling.position.y = ROOM_HEIGHT;
-  group.add(ceiling);
+  // ---- 部屋の内側の壁 ----
+  const wallMat = new THREE.MeshStandardMaterial({ map: wallTexture(), roughness: 0.95 });
+  const { x0, x1, h } = DOOR;
+  // 奥の壁：窓の左・右・上の3枚
+  plane(x0 + HALF, ROOM_HEIGHT, wallMat, [(-HALF + x0) / 2, ROOM_HEIGHT / 2, -HALF]);
+  plane(HALF - x1, ROOM_HEIGHT, wallMat, [(x1 + HALF) / 2, ROOM_HEIGHT / 2, -HALF]);
+  plane(x1 - x0, ROOM_HEIGHT - h, wallMat, [(x0 + x1) / 2, (h + ROOM_HEIGHT) / 2, -HALF]);
+  plane(ROOM_SIZE, ROOM_HEIGHT, wallMat, [-HALF, ROOM_HEIGHT / 2, 0], Math.PI / 2); // 左
+  plane(ROOM_SIZE, ROOM_HEIGHT, wallMat, [HALF, ROOM_HEIGHT / 2, 0], -Math.PI / 2); // 右
+  plane(ROOM_SIZE, ROOM_HEIGHT, wallMat, [0, ROOM_HEIGHT / 2, HALF], Math.PI); // 手前
+  // 天井（照明で白飛びしないよう、明るさ固定の色）
+  plane(ROOM_SIZE, ROOM_SIZE, new THREE.MeshBasicMaterial({ color: '#8f8a82' }), [0, ROOM_HEIGHT, 0], 0, Math.PI / 2);
 
   // 幅木（壁の下の細い板）
   const baseMat = new THREE.MeshStandardMaterial({ color: '#f4f1ea', roughness: 0.6 });
-  const baseBack = new THREE.Mesh(new THREE.BoxGeometry(ROOM_SIZE, 0.07, 0.015), baseMat);
-  baseBack.position.set(0, 0.035, -HALF + 0.008);
-  group.add(baseBack);
-  const baseLeft = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.07, ROOM_SIZE), baseMat);
-  baseLeft.position.set(-HALF + 0.008, 0.035, 0);
-  group.add(baseLeft);
+  box(x0 + HALF, 0.07, 0.015, baseMat, [(-HALF + x0) / 2, 0.035, -HALF + 0.008], false);
+  box(HALF - x1, 0.07, 0.015, baseMat, [(x1 + HALF) / 2, 0.035, -HALF + 0.008], false);
+  box(0.015, 0.07, ROOM_SIZE, baseMat, [-HALF + 0.008, 0.035, 0], false);
 
-  // ---- 窓 ----
-  const view = new THREE.Mesh(
-    new THREE.PlaneGeometry(win.w, win.h),
-    new THREE.MeshBasicMaterial({ map: windowViewTexture() }), // 外の景色は照明の影響を受けない明るさ
-  );
-  view.position.set(win.x, win.y + win.h / 2, -HALF - 0.05);
-  group.add(view);
-  view.userData.isWindowView = true;
+  // ---- 家の外壁（庭から見える面）----
+  const sidingMat = new THREE.MeshStandardMaterial({ map: sidingTexture(), roughness: 0.85 });
+  const W = 4.5; // 家の横幅の半分（となりの部屋のぶんまで外壁を伸ばす）
+  const EH = 2.8; // 外壁の高さ
+  plane(x0 + W, EH, sidingMat, [(-W + x0) / 2, EH / 2, OUT_Z], Math.PI);
+  plane(W - x1, EH, sidingMat, [(x1 + W) / 2, EH / 2, OUT_Z], Math.PI);
+  plane(x1 - x0, EH - h, sidingMat, [(x0 + x1) / 2, (h + EH) / 2, OUT_Z], Math.PI);
+  plane(7, EH, sidingMat, [-W, EH / 2, OUT_Z + 3.5], -Math.PI / 2); // 家の左側面
+  plane(7, EH, sidingMat, [W, EH / 2, OUT_Z + 3.5], Math.PI / 2); // 家の右側面
+  // 基礎（外壁の下のコンクリート）
+  const concrete = new THREE.MeshStandardMaterial({ color: '#a9a6a0', roughness: 1 });
+  box(W * 2, 0.12, 0.04, concrete, [0, 0.06, OUT_Z - 0.02], false);
 
-  const frameMat = new THREE.MeshStandardMaterial({ color: '#d9d6cf', roughness: 0.4, metalness: 0.2 });
-  const t = 0.05; // 枠の太さ
-  const frames = [
-    [win.x, win.y + win.h, win.w + t, t, 0.08], // 上
-    [win.x, win.y, win.w + t, t, 0.08], // 下
-    [winL, win.y + win.h / 2, t, win.h, 0.08], // 左
-    [winR, win.y + win.h / 2, t, win.h, 0.08], // 右
-    [win.x, win.y + win.h / 2, t * 0.6, win.h, 0.05], // 真ん中の桟
-  ];
-  for (const [x, y, w, h, d] of frames) {
-    const f = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), frameMat);
-    f.position.set(x, y, -HALF);
-    f.castShadow = true;
-    group.add(f);
-  }
-  // 窓台（あとで猫が乗れるように少し出っ張らせる）
-  const sill = new THREE.Mesh(new THREE.BoxGeometry(win.w + 0.2, 0.04, 0.2), frameMat);
-  sill.position.set(win.x, win.y - 0.02, -HALF + 0.1);
-  sill.castShadow = sill.receiveShadow = true;
-  group.add(sill);
+  // 窓の枠の厚み部分（壁の切り口）
+  const trim = new THREE.MeshStandardMaterial({ color: '#cfccc5', roughness: 0.5, metalness: 0.3 });
+  box(0.04, h, WALL_T, trim, [x0, h / 2, -HALF - WALL_T / 2]);
+  box(0.04, h, WALL_T, trim, [x1, h / 2, -HALF - WALL_T / 2]);
+  box(x1 - x0, 0.04, WALL_T, trim, [(x0 + x1) / 2, h, -HALF - WALL_T / 2]);
+  box(x1 - x0, 0.015, WALL_T, trim, [(x0 + x1) / 2, 0.0075, -HALF - WALL_T / 2], false); // 敷居（レール）
+
+  // ガラス戸2枚：左は閉じたまま、右の戸を左へ寄せて開けてある
+  const glass = new THREE.MeshStandardMaterial({
+    color: '#cfe6f2',
+    transparent: true,
+    opacity: 0.12,
+    roughness: 0.05,
+    metalness: 0.1,
+    depthWrite: false,
+  });
+  const panelW = (x1 - x0) / 2 + 0.02;
+  const makePanel = (cx, z) => {
+    const g = new THREE.Group();
+    g.position.set(cx, 0, z);
+    const pane = new THREE.Mesh(new THREE.PlaneGeometry(panelW - 0.06, h - 0.08), glass);
+    pane.position.y = h / 2;
+    g.add(pane);
+    const f = 0.035;
+    for (const [w, hh, x, y] of [
+      [panelW, f, 0, f / 2],
+      [panelW, f, 0, h - f / 2],
+      [f, h, -panelW / 2 + f / 2, h / 2],
+      [f, h, panelW / 2 - f / 2, h / 2],
+    ]) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, hh, 0.03), trim);
+      m.position.set(x, y, 0);
+      m.castShadow = true;
+      g.add(m);
+    }
+    group.add(g);
+  };
+  makePanel(x0 + panelW / 2, -HALF - 0.1); // 閉じている戸（外側のレール）
+  makePanel(x0 + panelW / 2 + 0.04, -HALF - 0.05); // 開けて左へ寄せた戸（内側のレール）
+
+  // ---- 屋根（庭側に少し張り出した軒と、奥へ上がる斜面）----
+  const roofMat = new THREE.MeshStandardMaterial({ color: '#6e737b', roughness: 0.8 });
+  // 軒（下から見える面は明るい色の板）
+  box(W * 2 + 0.4, 0.1, 0.7, new THREE.MeshStandardMaterial({ color: '#e6e1d6', roughness: 0.9 }), [0, EH + 0.05, OUT_Z - 0.3]);
+  const slope = new THREE.Mesh(new THREE.PlaneGeometry(W * 2 + 0.4, 5), roofMat);
+  slope.position.set(0, EH + 0.1 + 1.0, OUT_Z + 1.6);
+  slope.rotation.x = -Math.PI / 2 - 0.42; // 庭側の軒が低く、家の奥へ向かって高くなる
+  slope.material.side = THREE.DoubleSide;
+  slope.castShadow = true;
+  slope.receiveShadow = false;
+  group.add(slope);
 
   // ---- ラグ ----
-  const rug = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.7, 1.15),
-    new THREE.MeshStandardMaterial({ map: rugTexture(), roughness: 1 }),
-  );
+  const rug = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.15), new THREE.MeshStandardMaterial({ map: rugTexture(), roughness: 1 }));
   rug.rotation.x = -Math.PI / 2;
-  rug.position.set(0.3, 0.004, 0.3);
+  rug.position.set(-0.1, 0.004, 0.35);
   rug.receiveShadow = true;
   group.add(rug);
 
   // ---- 段ボール箱（上が開いている） ----
-  const box = createCardboardBox(0.55, 0.32, 0.42);
-  box.position.set(-1.35, 0, -1.3);
-  box.rotation.y = 0.25;
-  group.add(box);
+  const cbox = createCardboardBox(0.55, 0.32, 0.42);
+  cbox.position.set(-1.35, 0, -1.3);
+  cbox.rotation.y = 0.25;
+  group.add(cbox);
 
-  // 猫が歩いてよい範囲（壁から少し内側）
-  const bounds = { minX: -HALF + 0.3, maxX: HALF - 0.3, minZ: -HALF + 0.3, maxZ: HALF - 0.3 };
-
-  // 猫が入れない場所（箱）。回転は無視して少し大きめの四角で表す
-  const obstacles = [{ minX: -1.75, maxX: -0.95, minZ: -1.7, maxZ: -0.9 }];
-
-  // 窓の外を見るときに猫が座る場所
-  const windowSpot = new THREE.Vector3(win.x, 0, -HALF + 0.45);
-
-  return { group, bounds, obstacles, windowSpot, windowView: view };
+  return {
+    group,
+    // 猫が歩ける範囲（部屋の中）
+    bounds: { minX: -HALF + 0.3, maxX: HALF - 0.3, minZ: -HALF + 0.3, maxZ: HALF - 0.3 },
+    // 猫が入れない場所（箱）
+    obstacles: [{ minX: -1.75, maxX: -0.95, minZ: -1.7, maxZ: -0.9 }],
+  };
 }
 
 // 段ボール箱：底＋側面4枚＋少し開いたフタ
 function createCardboardBox(w, h, d) {
   const g = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({
-    map: cardboardTexture(),
-    roughness: 0.9,
-    side: THREE.DoubleSide, // 内側も見えるように
-  });
+  const mat = new THREE.MeshStandardMaterial({ map: cardboardTexture(), roughness: 0.9, side: THREE.DoubleSide });
   const th = 0.008; // 段ボールの厚み
-  const add = (geo, x, y, z, rx = 0, rz = 0) => {
+  const add = (geo, x, y, z) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
-    m.rotation.x = rx;
-    m.rotation.z = rz;
     m.castShadow = m.receiveShadow = true;
     g.add(m);
-    return m;
   };
   add(new THREE.BoxGeometry(w, th, d), 0, th / 2, 0);
   add(new THREE.BoxGeometry(w, h, th), 0, h / 2, d / 2);
@@ -176,8 +181,8 @@ function createCardboardBox(w, h, d) {
     p.add(m);
     g.add(p);
   };
-  flap(0, d / 2, w, d / 2, 'x', -0.45, 0, d / 4); // 手前のフタ（外向きに少し持ち上がる）
-  flap(0, -d / 2, w, d / 2, 'x', 1.25, 0, -d / 4); // 奥のフタ（ほぼ立っている）
-  flap(w / 2, 0, w / 2.4, d, 'z', 0.6, w / 4.8, 0); // 右のフタ
+  flap(0, d / 2, w, d / 2, 'x', -0.45, 0, d / 4);
+  flap(0, -d / 2, w, d / 2, 'x', 1.25, 0, -d / 4);
+  flap(w / 2, 0, w / 2.4, d, 'z', 0.6, w / 4.8, 0);
   return g;
 }

@@ -3,13 +3,14 @@
 
 import * as THREE from 'three';
 import './style.css';
-import { createRoom } from './room.js';
+import { createRoom, DOOR_PATH } from './room.js';
+import { createGarden } from './garden.js';
 import { Cat } from './cat.js';
 import { CatBrain } from './catBrain.js';
 import { CameraRig } from './cameras.js';
 import { createDaylight } from './daylight.js';
 import { getNow, getHour } from './gameTime.js';
-import { updateClock, setupFilters, updateNoise, showCamera } from './hud.js';
+import { updateClock, setupFilters, updateNoise, showCamera, showCatWhere } from './hud.js';
 
 // ---- 描画の準備 ----
 const canvas = document.getElementById('scene');
@@ -24,10 +25,19 @@ renderer.toneMappingExposure = 1.05;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#1a1a1a');
 
-// ---- 部屋と照明（照明の明るさは現実の時刻で変わる） ----
+// ---- 家と庭と照明（照明の明るさは現実の時刻で変わる） ----
 const room = createRoom();
 scene.add(room.group);
-const daylight = createDaylight(scene, room);
+const garden = createGarden();
+scene.add(garden.group);
+const daylight = createDaylight(scene);
+
+// 猫が知っておく世界：部屋と庭それぞれの歩ける範囲・障害物と、窓の通り道
+const world = {
+  inside: { bounds: room.bounds, obstacles: room.obstacles },
+  garden: { bounds: garden.bounds, obstacles: garden.obstacles, spots: garden.spots },
+  door: DOOR_PATH,
+};
 
 // ---- 猫 ----
 const cat = new Cat();
@@ -35,7 +45,7 @@ cat.root.position.set(0.2, 0, 0.4);
 cat.root.rotation.y = -2.4;
 scene.add(cat.root);
 
-const brain = new CatBrain(cat, room, () => getHour());
+const brain = new CatBrain(cat, world, () => getHour());
 // 夜に開いたら、最初から寝ていることが多い
 brain.enter(Math.random() < brain.sleepiness() ? 'sleep' : 'idle');
 
@@ -52,6 +62,25 @@ document.getElementById('camera-btn').addEventListener('click', () => {
 // （本物のペットカメラも、暗いときは目に見えない赤外線で照らして映している）
 const irLight = new THREE.PointLight('#ffffff', 0, 9, 1.2);
 scene.add(irLight);
+
+// 猫が今のカメラに映っているか（映っていなければ、どこにいるかを表示する）
+const frustum = new THREE.Frustum();
+const projScreen = new THREE.Matrix4();
+const catPoint = new THREE.Vector3();
+const raycaster = new THREE.Raycaster();
+const wallMeshes = room.group.children.filter((m) => m.isMesh);
+function isCatOnScreen() {
+  catPoint.copy(cat.root.position).setY(0.15);
+  projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  frustum.setFromProjectionMatrix(projScreen);
+  if (!frustum.containsPoint(catPoint)) return false;
+  // 画面の範囲内でも、壁の向こうにいたら見えない
+  const dir = catPoint.clone().sub(camera.position);
+  const dist = dir.length();
+  raycaster.set(camera.position, dir.normalize());
+  raycaster.far = dist - 0.2;
+  return raycaster.intersectObjects(wallMeshes, false).every((hit) => hit.object.material.transparent);
+}
 
 // ---- 画面の大きさに合わせる ----
 function resize() {
@@ -79,7 +108,7 @@ if (new URLSearchParams(location.search).has('debug')) {
   document.body.appendChild(el);
   brain.onChange = () => (el.textContent = `状態: ${brain.label}`);
   brain.onChange();
-  window.__neko = { cat, brain, camera, rig, daylight }; // ブラウザの開発ツールから触れるように
+  window.__neko = { cat, brain, camera, rig, daylight, world }; // ブラウザの開発ツールから触れるように
 }
 
 // ---- 毎フレームの処理（1秒に約60回） ----
@@ -90,6 +119,7 @@ renderer.setAnimationLoop(() => {
   brain.update(dt);
   cat.update(dt, t, { walkSpeed: brain.speed });
   updateNoise(dt);
+  showCatWhere(isCatOnScreen() ? null : brain.zone);
   irLight.position.copy(camera.position);
   irLight.intensity = filters.look === 'night' ? 7 : 0;
   renderer.render(scene, camera);

@@ -37,17 +37,18 @@ export function sunState(date) {
   return { elevation: -Math.min(after, before) * 0.26, t: h > sunset ? 1 : 0 };
 }
 
-export function createDaylight(scene, room) {
+export function createDaylight(scene) {
   // 空と床の照り返しによる、部屋全体のぼんやりした明るさ
   const hemi = new THREE.HemisphereLight('#fff6ea', '#8a6f55', 1.1);
   scene.add(hemi);
 
   // 太陽（窓の外から差し込む。影を作る）
   const sun = new THREE.DirectionalLight('#fff1dc', 2.2);
-  sun.target.position.set(-0.2, 0, 0.4);
+  // 影を作る範囲：部屋と庭がまるごと入る広さ
+  sun.target.position.set(0, 0, -2.5);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
-  Object.assign(sun.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3 });
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -7.5, right: 7.5, top: 7.5, bottom: -7.5, near: 1, far: 40 });
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.02;
   sun.shadow.radius = 4;
@@ -55,17 +56,31 @@ export function createDaylight(scene, room) {
 
   // 月明かり（夜だけ、青白く弱い）
   const moon = new THREE.DirectionalLight('#9fb4ff', 0);
-  moon.position.set(1.5, 3, -4);
+  moon.position.set(1.5, 6, -9);
   scene.add(moon);
+
+  // 窓から入った光の照り返し（昼だけ、部屋の奥をほんのり明るくする）
+  const bounce = new THREE.PointLight('#fff3e0', 0, 6, 1.2);
+  bounce.position.set(0.5, 1.0, -1.3);
+  scene.add(bounce);
+
+  // 庭の外灯（窓の上。照明と同じ時間に点く）
+  const porch = new THREE.PointLight('#ffd49a', 0, 6, 1.6);
+  porch.position.set(1.6, 2.3, -2.45);
+  scene.add(porch);
+
+  // 空の色と、遠くがかすむ霧
+  scene.background = new THREE.Color();
+  scene.fog = new THREE.Fog('#ffffff', 14, 45);
 
   // 天井の照明
   const lamp = new THREE.PointLight('#ffdcb0', 0, 8, 1.5);
   lamp.position.set(0.2, 2.4, 0.2);
   scene.add(lamp);
 
-  const DAY_SKY = new THREE.Color('#ffffff');
-  const DUSK_SKY = new THREE.Color('#ffb48a');
-  const NIGHT_SKY = new THREE.Color('#1b2240');
+  const DAY_SKY = new THREE.Color('#a8cbe8');
+  const DUSK_SKY = new THREE.Color('#e9a27a');
+  const NIGHT_SKY = new THREE.Color('#0a0f1e');
   const NOON_SUN = new THREE.Color('#fff4e2');
   const LOW_SUN = new THREE.Color('#ff9a52');
   const tmp = new THREE.Color();
@@ -83,25 +98,29 @@ export function createDaylight(scene, room) {
     const lampOn = h >= sunset - 0.5 && h < 23; // 夕方〜23時は照明オン
 
     // 太陽：朝は左（東）、夕方は右（西）から、高さに合わせて差し込む
-    const x = THREE.MathUtils.lerp(-4, 4, t);
-    const y = 0.6 + Math.sin(Math.max(elevation, 0.08)) * 4;
-    sun.position.set(x, y, -3.5);
+    // 庭の側（-z）の空から、朝は左（東）・夕方は右（西）
+    const x = THREE.MathUtils.lerp(-9, 9, t);
+    const y = 1 + Math.sin(Math.max(elevation, 0.08)) * 10;
+    sun.position.set(x, y, -12);
     sun.intensity = 2.4 * day;
     sun.color.copy(tmp.copy(NOON_SUN).lerp(LOW_SUN, golden));
 
     hemi.intensity = 0.1 + 1.0 * day + (lampOn ? 0.35 * (1 - day) : 0); // 照明の照り返しも足す
     hemi.color.set(day > 0.3 ? '#fff6ea' : lampOn ? '#ffe2c0' : '#8090c0');
     moon.intensity = 0.6 * (1 - day);
+    bounce.intensity = 2.2 * day;
 
     // 照明は少しずつ明るさを変える（パッと切り替わらないように）
     // （開いた直後だけは、すぐにその明るさにする）
     const lampTarget = lampOn ? 5 : 0;
     lamp.intensity = first ? lampTarget : lamp.intensity + (lampTarget - lamp.intensity) * 0.15;
+    porch.intensity = (lampTarget / 5) * 3;
     first = false;
 
-    // 窓の外の景色の色
+    // 空の色（背景と霧を同じ色にすると、遠くが空に溶け込む）
     const sky = tmp.copy(NIGHT_SKY).lerp(DAY_SKY, day).lerp(DUSK_SKY, golden * 0.7);
-    room.windowView.material.color.copy(sky);
+    scene.background.copy(sky);
+    scene.fog.color.copy(sky);
 
     state.day = day;
     state.lampOn = lampOn;

@@ -280,3 +280,108 @@ export function torsoFurTexture({ base = '#c98a4b', stripe = '#8a5228', belly = 
   tex.anisotropy = 4;
   return tex;
 }
+
+// 家の外壁（横張りの板＝サイディング）
+export function sidingTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#d8d2c4';
+  g.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 32) {
+    const grad = g.createLinearGradient(0, y, 0, y + 32);
+    grad.addColorStop(0, 'rgba(255,255,255,0.15)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.12)');
+    g.fillStyle = grad;
+    g.fillRect(0, y, 256, 32);
+    g.fillStyle = 'rgba(60,55,45,0.35)';
+    g.fillRect(0, y + 30, 256, 2);
+  }
+  return toTexture(c, 4, 2);
+}
+
+// 芝生
+export function grassTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#5f8a3e';
+  g.fillRect(0, 0, 512, 512);
+  const rand = makeRandom(31);
+  // ところどころ色むら
+  for (let i = 0; i < 60; i++) {
+    g.fillStyle = rand() < 0.5 ? 'rgba(120,150,60,0.18)' : 'rgba(40,70,30,0.18)';
+    g.beginPath();
+    g.arc(rand() * 512, rand() * 512, 20 + rand() * 50, 0, Math.PI * 2);
+    g.fill();
+  }
+  // 草の葉
+  for (let i = 0; i < 30000; i++) {
+    const t = rand();
+    g.strokeStyle = t < 0.4 ? 'rgba(150,190,90,0.35)' : t < 0.8 ? 'rgba(45,80,30,0.35)' : 'rgba(190,200,120,0.3)';
+    const x = rand() * 512;
+    const y = rand() * 512;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + rand() * 3 - 1.5, y - 3 - rand() * 4);
+    g.stroke();
+  }
+  return toTexture(c, 6, 3);
+}
+
+// 木の塀（縦板。すき間は透明にして向こうが少し見える）
+export function fenceTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext('2d');
+  const rand = makeRandom(41);
+  for (let x = 0; x < 256; x += 32) {
+    const tone = 0.85 + rand() * 0.2;
+    g.fillStyle = `rgb(${Math.round(140 * tone)},${Math.round(100 * tone)},${Math.round(68 * tone)})`;
+    g.fillRect(x, 0, 28, 128); // 4px のすき間を残す
+    for (let i = 0; i < 6; i++) {
+      g.fillStyle = `rgba(70,45,25,${0.1 + rand() * 0.15})`;
+      g.fillRect(x + rand() * 26, 0, 1, 128);
+    }
+  }
+  return toTexture(c, 8, 1);
+}
+
+// ウッドデッキ（横長の板）
+export function deckTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const rand = makeRandom(51);
+  for (let y = 0; y < 256; y += 32) {
+    const tone = 0.85 + rand() * 0.2;
+    g.fillStyle = `rgb(${Math.round(150 * tone)},${Math.round(110 * tone)},${Math.round(78 * tone)})`;
+    g.fillRect(0, y, 256, 29);
+    for (let i = 0; i < 6; i++) {
+      g.fillStyle = `rgba(80,50,30,${0.08 + rand() * 0.12})`;
+      g.fillRect(0, y + rand() * 28, 256, 1);
+    }
+    g.fillStyle = 'rgba(30,20,10,0.8)';
+    g.fillRect(0, y + 29, 256, 3);
+  }
+  return toTexture(c, 3, 1);
+}
+
+// 葉っぱのかたまり（明るい葉と暗いすき間がまだらに混ざる）
+export function leafTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#3d5f2c';
+  g.fillRect(0, 0, 256, 256);
+  const rand = makeRandom(61);
+  for (let i = 0; i < 2600; i++) {
+    const t = rand();
+    g.fillStyle = t < 0.45 ? 'rgba(120,165,80,0.55)' : t < 0.8 ? 'rgba(80,120,55,0.55)' : 'rgba(25,40,20,0.6)';
+    g.beginPath();
+    g.ellipse(rand() * 256, rand() * 256, 2 + rand() * 4, 1 + rand() * 2, rand() * Math.PI, 0, Math.PI * 2);
+    g.fill();
+  }
+  return toTexture(c, 2, 2);
+}
