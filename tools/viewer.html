@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>猫モデル確認用</title>
+<style>body{margin:0;background:#888;font:12px sans-serif}#ui{position:fixed;left:0;top:0;bottom:0;width:220px;overflow:auto;background:#0009;color:#fff;padding:6px}button{display:block;width:100%;margin:1px 0;text-align:left}#info{position:fixed;right:8px;top:8px;color:#fff;background:#0008;padding:4px}</style>
+</head><body><div id="ui"></div><div id="info"></div>
+<script type="module">
+// 開発用：動きを1つずつ再生して確かめるページ（公開版には入らない）
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { loadCatModel } from '/src/catModel.js';
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(devicePixelRatio);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#9a9a9a');
+const cam = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.01, 20);
+cam.position.set(1.0, 0.5, 1.0);
+const ctl = new OrbitControls(cam, renderer.domElement); ctl.target.set(0, 0.2, 0);
+scene.add(new THREE.HemisphereLight('#fff', '#666', 2));
+const sun = new THREE.DirectionalLight('#fff', 2.5); sun.position.set(1, 2, 1.5); scene.add(sun);
+scene.add(new THREE.GridHelper(2, 20));
+const gltf = await loadCatModel();
+scene.add(gltf.scene);
+const mixer = new THREE.AnimationMixer(gltf.scene);
+const bones = []; gltf.scene.traverse((o) => o.isBone && bones.push(o.name));
+window.__v = { gltf, mixer, bones, scene, cam, ctl, renderer };
+let cur;
+const info = document.getElementById('info');
+for (const clip of gltf.animations) {
+  const b = document.createElement('button');
+  b.textContent = `${clip.name} (${clip.duration.toFixed(1)}s)`;
+  b.onclick = () => { cur?.stop(); cur = mixer.clipAction(clip).play(); info.textContent = clip.name; };
+  document.getElementById('ui').appendChild(b);
+}
+window.play = (name, t) => { cur?.stop(); cur = mixer.clipAction(gltf.animations.find((c) => c.name === name)).play(); if (t !== undefined) { cur.time = t; cur.paused = true; } mixer.update(0); info.textContent = name; };
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => { mixer.update(clock.getDelta()); ctl.update(); renderer.render(scene, cam); });
+</script></body></html>

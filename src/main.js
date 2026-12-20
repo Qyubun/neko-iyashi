@@ -117,7 +117,7 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1); // タブを裏にしたあとの大ジャンプを防ぐ
   const t = clock.elapsedTime;
   brain.update(dt);
-  cat.update(dt, t, { walkSpeed: brain.speed });
+  cat.update(dt, t, { walkSpeed: brain.speed, lookAt: camera.position });
   updateNoise(dt);
   showCatWhere(isCatOnScreen() ? null : brain.zone);
   irLight.position.copy(camera.position);

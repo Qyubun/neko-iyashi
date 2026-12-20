@@ -195,6 +195,11 @@ export class CatBrain {
     const root = this.cat.root;
 
     if (this.state === 'walk') {
+      // 座っている・寝ているところから立ち上がる途中は、まだ動かない
+      if (!this.cat.canMove) {
+        this.speed = 0;
+        return;
+      }
       const next = this.path[0];
       if (!next) return this.#arrive(dt);
       const to = new THREE.Vector3().subVectors(next, root.position);
