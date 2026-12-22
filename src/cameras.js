@@ -22,6 +22,11 @@ export const CAMERAS = [
   { id: '08', name: 'テーブル', pos: [-0.62, 0.58, 0.44], look: [-0.45, 0.42, -2.4], tall: [-0.45, 0.34, -2.4], hfov: 80, spot: [-0.35, -1.05], perch: 'table' },
 ];
 
+const MAX_ZOOM = 4;
+const TURN = { yaw: 1.1, pitch: 0.7 }; // もとの向きから、左右・上下に動かせる角度（ラジアン。1.1で約63°）
+const UP = 0.6; // これより上は向けない
+const DOWN = -1.5; // 真下のすぐ手前まで
+
 const STORAGE_KEY = 'neko-iyashi.camera';
 
 export class CameraRig {
@@ -31,6 +36,9 @@ export class CameraRig {
     this.isOpen = isOpen;
     const saved = CAMERAS.findIndex((c) => c.id === localStorage.getItem(STORAGE_KEY));
     this.index = Math.max(0, saved);
+    // 見ている人が動かした向きとズーム（goal へなめらかに近づける）
+    this.view = { yaw: 0, pitch: 0, zoom: 1 };
+    this.goal = { yaw: 0, pitch: 0, zoom: 1 };
   }
 
   get current() {
@@ -75,12 +83,73 @@ export class CameraRig {
     this.shake = 1;
   }
 
+  // ----- 向きとズーム（viewControl.js から） -----
+
+  // 向きやズームを変えているか
+  get moved() {
+    const g = this.goal;
+    return g.zoom > 1.01 || Math.abs(g.yaw) > 0.01 || Math.abs(g.pitch) > 0.01;
+  }
+
+  // 画面の1pxが、およそ何ラジアンか（ズームするほど細かく動く）
+  #radPerPx(zoom) {
+    return (2 * Math.tan(THREE.MathUtils.degToRad(this.baseFov / 2))) / zoom / window.innerHeight;
+  }
+
+  // 画面を (dx, dy)px 引きずったぶん向きを変える（景色が指についてくる）
+  turn(dx, dy) {
+    const k = this.#radPerPx(this.goal.zoom);
+    this.#setGoal(this.goal.yaw + dx * k, this.goal.pitch + dy * k, this.goal.zoom);
+  }
+
+  // k 倍にズームする。(x, y) は画面のまんなかから見た位置で、そこを中心に大きくなる
+  zoomBy(k, x = 0, y = 0) {
+    const g = this.goal;
+    const zoom = THREE.MathUtils.clamp(g.zoom * k, 1, MAX_ZOOM);
+    const d = this.#radPerPx(g.zoom) - this.#radPerPx(zoom);
+    this.#setGoal(g.yaw - x * d, g.pitch - y * d, zoom);
+  }
+
+  resetView() {
+    this.#setGoal(0, 0, 1);
+  }
+
+  #setGoal(yaw, pitch, zoom) {
+    const { clamp } = THREE.MathUtils;
+    const p = this.baseAngle.x;
+    pitch = clamp(pitch, -TURN.pitch, TURN.pitch);
+    if (!this.steep) pitch = clamp(p + pitch, Math.min(p, DOWN), Math.max(p, UP)) - p;
+    this.goal = { yaw: clamp(yaw, -TURN.yaw, TURN.yaw), pitch, zoom };
+    this.onView?.();
+  }
+
+  // もとの向きに、動かしたぶんを足してカメラに反映する
+  #applyView() {
+    const cam = this.camera;
+    const { yaw, pitch, zoom } = this.view;
+    const e = this.baseAngle;
+    if (this.steep) {
+      // 真下を見るカメラは、左右に回すと景色がぐるぐる回ってしまうので、首をかしげるように動かす
+      cam.quaternion.copy(this.base).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ')));
+    } else cam.quaternion.setFromEuler(new THREE.Euler(e.x + pitch, e.y + yaw, 0, 'YXZ'));
+    cam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.baseFov / 2)) / zoom));
+    cam.updateProjectionMatrix();
+  }
+
   update(dt) {
+    const ease = Math.min(1, dt * 14);
+    let far = 0;
+    for (const key of ['yaw', 'pitch', 'zoom']) {
+      const d = this.goal[key] - this.view[key];
+      far = Math.max(far, Math.abs(d));
+      this.view[key] = Math.abs(d) < 0.0005 ? this.goal[key] : this.view[key] + d * ease;
+    }
+    if (far > 0 || this.shake > 0) this.#applyView();
+
     if (!(this.shake > 0)) return;
     this.shake = Math.max(0, this.shake - dt * 2.2);
     this.time = (this.time ?? 0) + dt;
     const k = this.shake ** 2 * 0.035;
-    this.camera.quaternion.copy(this.base);
     this.camera.rotateZ(Math.sin(this.time * 38) * k);
     this.camera.rotateX(Math.sin(this.time * 31 + 1) * k * 0.7);
   }
@@ -88,6 +157,8 @@ export class CameraRig {
   next() {
     this.index = (this.index + 1) % CAMERAS.length;
     localStorage.setItem(STORAGE_KEY, this.current.id);
+    this.view = { yaw: 0, pitch: 0, zoom: 1 };
+    this.goal = { yaw: 0, pitch: 0, zoom: 1 };
     this.apply();
   }
 
@@ -104,7 +175,12 @@ export class CameraRig {
     cam.lookAt(target);
     cam.updateProjectionMatrix();
     this.base = cam.quaternion.clone();
+    this.baseFov = cam.fov;
+    this.baseAngle = new THREE.Euler().setFromQuaternion(this.base, 'YXZ');
+    this.steep = this.baseAngle.x < -1.1;
     this.shake = 0;
-    this.#findNear();
+    this.#findNear(); // 猫が来る場所は、もとの向きで決める
+    this.#applyView();
+    this.onView?.();
   }
 }

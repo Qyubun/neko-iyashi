@@ -3,6 +3,7 @@
 // ・「遊ぶ」を押すと、床に置いてあるねこじゃらしを手に持つ（ボタンは「やめる」に変わる）
 // ・画面をなぞると、房がついてくる。ゆっくりなぞると床の近くを、速くなぞると宙を飛び回る
 //   指を離すと、宙でゆらゆら揺れる（棒の長さはいつも同じで、伸びない）
+// ・動かせるのはカメラの近くだけ。遠くをなぞっても、手前で止まる
 // ・猫は（起きていれば）遊びに来て、狙ったり飛びかかったりする（動きは catPlay.js）
 // ・房をつかまえると、なつき度が少し上がる（1日に上がる量には上限がある）
 // ・部屋を映しているカメラでだけ遊べる
@@ -13,6 +14,7 @@ import * as THREE from 'three';
 const LIFT_SLOW = 0.42; // ゆっくりなぞると、房が床の近くをはう
 const LIFT_FAST = 0.92; // 速くなぞると、宙を飛び回る
 const LIFT_HOVER = 0.84; // 指を離していると、宙でゆらゆらする
+const REACH = 1.2; // 画面に映るいちばん手前の床から、これだけ先（m）まで届く
 const CATCH_GAIN = 0.4; // 房をつかまえたときに上がるなつき度
 const CATCH_DAILY_MAX = 8;
 const INVITE_EVERY = 4; // 猫がほかのことをしていたら、この秒数ごとに誘ってみる
@@ -34,6 +36,7 @@ export function setupWandPlay({ canvas, camera, rig, toys, herd, bond, toast, se
   function start() {
     if (rig.spot.zone !== 'inside') return toast('部屋のカメラで遊べます');
     active = true;
+    rig.resetView(); // 手元が映る向きに戻す
     wand.hold(true);
     setPetting(false); // なぞる操作をねこじゃらしに使うので、撫でるのはお休み
     // まずは画面の真ん中あたりの床で持つ
@@ -68,14 +71,26 @@ export function setupWandPlay({ canvas, camera, rig, toys, herd, bond, toast, se
     for (const { brain } of herd.cats) brain.stopWandPlay();
   }
 
-  // 画面の点 (x, y) の下にある床の点（部屋の中におさめる）。床が映っていなければ null
+  // 画面の点 (x, y) の下にある床の点（手の届く近さと、部屋の中におさめる）
   const raycaster = new THREE.Raycaster();
   const floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   function groundAt(x, y) {
     const ndc = new THREE.Vector2((x / canvas.clientWidth) * 2 - 1, -(y / canvas.clientHeight) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
+    const { eye, near } = rig.spot;
+    const reach = Math.hypot(near.x - eye.x, near.z - eye.z) + REACH;
     const p = raycaster.ray.intersectPlane(floor, new THREE.Vector3());
-    if (!p) return null;
+    // 遠くの床や、床より上（壁や天井）を指したら、その方向の手の届く所にする
+    const away = p ? Math.hypot(p.x - eye.x, p.z - eye.z) : Infinity;
+    if (away > reach) {
+      const d = raycaster.ray.direction;
+      const flat = Math.hypot(d.x, d.z);
+      if (flat < 1e-4) return null;
+      return inRoom(new THREE.Vector3(eye.x + (d.x / flat) * reach, 0, eye.z + (d.z / flat) * reach));
+    }
+    return inRoom(p);
+  }
+  function inRoom(p) {
     // 部屋の外（壁の向こう）を指したら、部屋の内側に引き戻す
     p.x = THREE.MathUtils.clamp(p.x, -2.35, 2.35);
     p.z = THREE.MathUtils.clamp(p.z, -1.85, 3.85);
@@ -144,6 +159,7 @@ export function setupWandPlay({ canvas, camera, rig, toys, herd, bond, toast, se
 
   return {
     update,
+    cancel: () => dragging && release(),
     get active() {
       return active;
     },

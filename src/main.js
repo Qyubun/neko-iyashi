@@ -11,6 +11,7 @@ import { Herd } from './herd.js';
 import { NavGrid } from './navigate.js';
 import { CameraRig } from './cameras.js';
 import { createDaylight } from './daylight.js';
+import { setupViewControl } from './viewControl.js';
 import { getNow, getHour } from './gameTime.js';
 import { updateClock, setupFilters, updateNoise, showCamera, showCatWhere } from './hud.js';
 import { Bond } from './bond.js';
@@ -155,6 +156,16 @@ const wandPlay = setupWandPlay({
   toast: interaction.toast,
   setPetting: interaction.setPetting,
   onBond: interaction.gain,
+});
+
+// ---- カメラの向きとズーム ----
+setupViewControl({
+  canvas, rig,
+  usesFinger: (x, y) => wandPlay.active || interaction.canPetAt(x, y),
+  cancelTouch: () => {
+    interaction.cancel();
+    wandPlay.cancel();
+  },
 });
 
 // 開発中の確認用に、URLの最後に ?debug を付けると今の行動を表示する

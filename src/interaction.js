@@ -46,7 +46,10 @@ export function setupInteraction({ herd, bond, camera, rig, scene, canvas, isCat
   // ---- 呼ぶ ----
   callBtn.addEventListener('click', () => {
     let result = brain.call(rig.spot);
-    if (result === 'come') sound.meow(herd.home, 'mew', 0.4); // 「にゃ」と返事をしてから来る
+    if (result === 'come') {
+      sound.meow(herd.home, 'mew', 0.4); // 「にゃ」と返事をしてから来る
+      rig.resetView(); // 来る場所が映る向きに戻す
+    }
     // 遊びに来ている人なつこい猫も、つられて来ることがある（少しずれた場所に座る）
     let side = 1;
     for (const one of herd.cats) {
@@ -94,6 +97,7 @@ export function setupInteraction({ herd, bond, camera, rig, scene, canvas, isCat
     sound.meow(herd.home, 'meow', 0.6); // おやつに気づいて鳴く
     refreshTreatBtn();
     toast('おやつを置いた');
+    rig.resetView(); // お皿が映る向きに戻す
   });
 
   function refreshTreatBtn() {
@@ -136,12 +140,6 @@ export function setupInteraction({ herd, bond, camera, rig, scene, canvas, isCat
     ptr.down = true;
     ptr.x = e.clientX;
     ptr.y = e.clientY;
-    // 画面の外へ指が出ても、なぞり続けているとわかるように
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // 取れないときは気にしない
-    }
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!ptr.down || !petEnabled) return;
@@ -255,6 +253,12 @@ export function setupInteraction({ herd, bond, camera, rig, scene, canvas, isCat
     update,
     toast,
     gain,
+    // その点に、今撫でられる猫がいるか（いなければ、なぞる操作はカメラの向きに使う）
+    canPetAt(x, y) {
+      const one = petEnabled && catUnder(x, y);
+      return !!one && (one.brain.canPet || one.brain.petting);
+    },
+    cancel: release,
     setPetting(on) {
       petEnabled = on;
       if (!on) ptr.down = false;
