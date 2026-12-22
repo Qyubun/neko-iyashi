@@ -18,6 +18,9 @@ import { Bond } from './bond.js';
 import { setupInteraction } from './interaction.js';
 import { setupWandPlay } from './wandPlay.js';
 import { SoundSystem } from './sound.js';
+import { setupMap } from './map.js';
+import { setupPhoto } from './photo.js';
+import { setupCatList } from './catList.js';
 
 // ---- 描画の準備 ----
 const canvas = document.getElementById('scene');
@@ -66,7 +69,7 @@ scene.add(toys.group);
 
 const bond = new Bond(); // なつき度（この端末に保存）
 
-// ---- カメラ（ボタンで切り替え） ----
+// ---- カメラ（マップで切り替え） ----
 const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 30);
 const rig = new CameraRig(camera, (p) => {
   const w = p.z < -2.07 ? world.garden : world.inside;
@@ -74,10 +77,7 @@ const rig = new CameraRig(camera, (p) => {
   return p.x > b.minX && p.x < b.maxX && p.z > b.minZ && p.z < b.maxZ && w.nav.open(p.x, p.z, 0.14);
 });
 showCamera(rig.current, false);
-document.getElementById('camera-btn').addEventListener('click', () => {
-  rig.next();
-  showCamera(rig.current);
-});
+
 
 // ---- 猫たち（この家の猫と、遊びに来る猫） ----
 // 猫の準備ができるまでは砂嵐を出しておき、つながったときには、もう普段どおり過ごしている
@@ -158,6 +158,27 @@ const wandPlay = setupWandPlay({
   onBond: interaction.gain,
 });
 
+// ---- マップ・撮影・猫の一覧 ----
+setupMap({
+  world, herd, rig,
+  onPick: (i) => {
+    if (i === rig.index) return;
+    rig.select(i);
+    showCamera(rig.current);
+  },
+});
+const photo = setupPhoto({
+  canvas, sound,
+  render: () => renderer.render(scene, camera),
+  getCamera: () => `CAM ${rig.current.id} ${rig.current.name}`,
+  toast: interaction.toast,
+});
+setupCatList({ herd, bond, getFocus: interaction.focus, setFocus: interaction.setFocus, toast: interaction.toast });
+// 開いた画面は、外側か × を押すと閉じる
+for (const panel of document.querySelectorAll('.panel')) {
+  panel.addEventListener('click', (e) => (e.target === panel || e.target.closest('.close')) && (panel.hidden = true));
+}
+
 // ---- カメラの向きとズーム ----
 setupViewControl({
   canvas, rig,
@@ -175,7 +196,7 @@ if (debug) {
   document.body.appendChild(el);
   el.style.whiteSpace = 'pre';
   setInterval(() => (el.textContent = herd.cats.map((c) => `${c.look.name}: ${c.brain.label}`).join('\n')), 300);
-  window.__neko = { herd, cat, brain, camera, rig, daylight, world, bond, interaction, sound, scene, furniture, toys, wandPlay, THREE }; // ブラウザの開発ツールから触れるように
+  window.__neko = { herd, cat, brain, camera, rig, daylight, world, bond, interaction, sound, scene, furniture, toys, wandPlay, photo, THREE }; // ブラウザの開発ツールから触れるように
 }
 
 // ---- 毎フレームの処理（1秒に約60回） ----

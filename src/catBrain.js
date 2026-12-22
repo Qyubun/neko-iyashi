@@ -14,15 +14,16 @@ import { Mind, activity, isNight, isDaytime, pick, rand } from './catMind.js';
 
 // 各行動の長さ（秒）：[最短, 最長]
 const DURATION = {
-  idle: [3, 8], sit: [8, 24], lie: [18, 45], sleep: [60, 150], groom: [7, 15], lick: [8, 18], sniff: [4, 9], rub: [3, 5],
+  idle: [3, 8], sit: [8, 24], lie: [18, 45], sleep: [60, 150], groom: [7, 15], lick: [8, 18], sniff: [4, 9], rub: [5, 8],
+  heso: [25, 60], belly: [12, 24], knead: [10, 20],
   eat: [9, 12], meal: [8, 14], scratch: [5, 9], drink: [6, 10], hiss: [2, 4],
 };
 const POSE = {
-  idle: 'stand', walk: 'stand', sit: 'sit', lie: 'lie', sleep: 'sleep', groom: 'groom', lick: 'lick', sniff: 'sniff', rub: 'rub',
+  idle: 'stand', walk: 'stand', sit: 'sit', lie: 'lie', sleep: 'sleep', groom: 'groom', lick: 'lick', sniff: 'sniff', rub: 'rub', heso: 'heso', belly: 'belly', knead: 'knead',
   eat: 'eat', meal: 'eat', scratch: 'scratch', drink: 'drink', play: 'alert', hiss: 'hiss', camera: 'alert',
 };
 const LABEL = {
-  idle: '待機', walk: '歩く', sit: '座る', lie: 'くつろぐ', sleep: '寝る', groom: '毛づくろい', lick: '毛づくろい', sniff: 'においを嗅ぐ', rub: 'すりすり',
+  idle: '待機', walk: '歩く', sit: '座る', lie: 'くつろぐ', sleep: '寝る', groom: '毛づくろい', lick: '毛づくろい', sniff: 'においを嗅ぐ', rub: 'すりすり', heso: 'へそ天', belly: 'おなかを見せる', knead: 'ふみふみ',
   jump: 'ジャンプ', eat: 'おやつ', meal: 'ごはん', scratch: '爪とぎ', drink: '水を飲む', play: '遊ぶ', zoom: '運動会', camera: 'カメラをのぞく', social: 'ほかの猫と', hiss: '威嚇',
 };
 const PERCH_NAME = {
@@ -31,6 +32,10 @@ const PERCH_NAME = {
   tower1: 'タワーの中段', tower2: 'タワーのてっぺん', towerBox: 'タワーの箱の中', houseIn: '猫ハウスの中',
   house1: '猫ハウス', house2: '猫ハウス', house3: '猫ハウス', carrier: 'キャリーの中',
 };
+
+// 広くてやわらかい所：へそ天やふみふみをする
+const WIDE = ['bed', 'bed2', 'sofa', 'sofa2', 'engawa', 'engawa2'];
+const SOFT = ['bed', 'bed2', 'sofa', 'sofa2', 'cushion', 'catBed', 'basket', 'catSofa'];
 
 const WALK_SPEED = 0.34; // 歩く速さ（m/秒）
 const GRAVITY = 9.8;
@@ -73,6 +78,7 @@ export class CatBrain {
     this.play = toys ? new CatPlay(this, toys) : null;
     this.watch = null; // 目で追っているもの
     this.meet = null; // 猫どうしの関わり（social.js が使う）
+    this.resident = false; // この家に住んでいるか（この家の猫と、首輪をつけた猫）
     this.friendNear = () => null; // その場所の近くで寝ている仲よしの猫（herd.js が入れる）
   }
 
@@ -83,7 +89,7 @@ export class CatBrain {
   get label() {
     const name = this.perch && (this.perch.name ?? PERCH_NAME[this.perch.id] ?? '');
     const on = this.perch ? `${name}${name.endsWith('中') ? '' : 'の上'}・` : '';
-    const what = this.state === 'play' && this.play?.active ? this.play.label : this.state === 'social' ? this.meet?.label ?? LABEL.social : LABEL[this.state];
+    const what = this.state === 'play' && this.play?.active ? this.play.label : this.state === 'social' ? this.meet?.label ?? LABEL.social : this.state === 'sleep' && this.cat.style === 'curl' ? 'アンモニャイトで寝る' : LABEL[this.state];
     return `${this.zone === 'garden' ? '庭' : '部屋'}・${on}${what}${this.petting ? '・なでられ中' : ''}（${this.mind.mood}）`;
   }
 
@@ -99,6 +105,10 @@ export class CatBrain {
   enter(action, extra = 0) {
     if (!DURATION[action]) action = 'idle';
     this.#stopPlay();
+    // あくび：起きたときや、眠くなってきたとき
+    const sleepy = this.mind.need.sleepy;
+    if (['idle', 'sit', 'lie'].includes(action) && Math.random() < (this.state === 'sleep' ? 0.75 : Math.max(0, sleepy - 0.35) * 0.7)) this.cat.yawn();
+    if (action === 'rub') this.#leanOn();
     const [a, b] = DURATION[action];
     this.timer = Math.max(1, rand(a, b) + extra);
     if (action === 'sleep') this.timer *= 0.7 + this.mind.need.sleepy + (1 - activity(this.getHour())); // 静かな時間帯はぐっすり
@@ -113,7 +123,8 @@ export class CatBrain {
     // 続けてしたくなっていることがあれば、それをする
     const follow = mind.followUp;
     mind.followUp = null;
-    if (follow && (!this.perch || ['groom', 'lick', 'sleep', 'lie', 'sit'].includes(follow))) {
+    if (follow === 'sleep' && this.perch && this.state === 'knead') return this.enter('sleep');
+    if (follow && (!this.perch || ['groom', 'lick', 'sleep', 'lie', 'sit', 'heso'].includes(follow))) {
       if (follow === 'sleep' && !this.perch) return this.#goSleep();
       if (follow === 'scratch') return this.#goSpot('爪とぎ');
       return this.enter(follow);
@@ -142,6 +153,10 @@ export class CatBrain {
       here('lie', 1.0 + mind.nature.lazy);
       here('sleep', (likes.sleep ?? 0.15) * 0.8 * mind.pull('sleepy') * (1.3 - act));
     }
+    // ふみふみ（子猫のころの、お母さんに甘えるしぐさ。やわらかい所でする）
+    if (SOFT.includes(perch.id)) here('knead', 0.9 * (0.4 + mind.need.sleepy + mind.need.lonely) * mind.fresh('knead', 420));
+    // へそ天（安心しきっているときだけ。なついているほど多い）
+    if (WIDE.includes(perch.id)) here('heso', 0.7 * mind.pull('sleepy') * (0.15 + this.getAffection()) * mind.fresh('heso', 400));
     if (this.#lens()) add(3 * mind.pull('lonely') * mind.fresh('camera', 90) * (0.3 + this.getAffection()), () => this.#peek(), 'camera');
     // さらに上の段へ
     for (const id of [].concat(perch.next ?? [])) {
@@ -173,6 +188,9 @@ export class CatBrain {
     here('groom', 0.8 * mind.pull('dirty'));
     here('lick', 0.7 * mind.pull('dirty'));
     here('sniff', zone === 'garden' ? 1.1 : 0.2);
+    if (zone === 'inside' && !this.crowded?.(this.cat.root.position)) here('heso', 0.35 * mind.pull('sleepy') * (0.1 + this.getAffection()) * mind.fresh('heso', 400));
+    // 見ている人の前で、ごろんとおなかを見せる（なついている猫だけ）
+    if (this.#seen()) here('belly', 1.6 * mind.pull('lonely') * Math.max(0, this.getAffection() - 0.35) * mind.fresh('belly', 260));
     // ぶらぶら歩く
     add(0.7 * mind.pull('curious') * (0.3 + act) * mind.fresh('stroll', 90), () => this.#travel({ zone, action: Math.random() < 0.5 ? 'idle' : 'sit' }), 'stroll');
     // 寝床へ行って寝る
@@ -290,6 +308,23 @@ export class CatBrain {
     return d < 0.75 && Math.abs(cam.eye.y - this.cat.root.position.y) < 0.8 ? cam : null;
   }
 
+  // カメラの前に先客がいたら、横にずれた空いている所を選ぶ
+  #beside(pos, cam) {
+    const side = new THREE.Vector3(cam.eye.z - pos.z, 0, pos.x - cam.eye.x).normalize();
+    for (const d of [0, 0.5, -0.5, 1, -1]) {
+      const p = pos.clone().addScaledVector(side, d);
+      if (!this.crowded?.(p) && (d === 0 || this.isFree(p, cam.zone))) return p;
+    }
+    return pos;
+  }
+
+  // 今のカメラの前（撫でられるくらいの近さ）にいるか
+  #seen() {
+    const cam = this.getCamera?.();
+    const p = this.cat.root.position;
+    return !!cam && cam.zone === this.zone && Math.hypot(cam.near.x - p.x, cam.near.z - p.z) < 0.8;
+  }
+
   #goCamera(cam) {
     const a = this.getAffection();
     this.mind.remember('camera');
@@ -303,7 +338,7 @@ export class CatBrain {
       }
     }
     // なついていないうちは少し離れて座り、なつくほど近くまで来る
-    const pos = cam.pos.clone().lerp(cam.near, THREE.MathUtils.clamp(a * 1.3 + rand(-0.2, 0.3), 0, 1));
+    const pos = this.#beside(cam.pos.clone().lerp(cam.near, THREE.MathUtils.clamp(a * 1.3 + rand(-0.2, 0.3), 0, 1)), cam);
     const face = Math.atan2(cam.eye.x - pos.x, cam.eye.z - pos.z);
     this.#travel({ zone: cam.zone, pos, face, action: cam.touch ? 'camera' : Math.random() < 0.6 ? 'sit' : 'lie', extra: 4 + 14 * a, attend: 8 + 10 * a });
   }
@@ -331,6 +366,8 @@ export class CatBrain {
     const pokes = Math.random() < 0.25 + 0.7 * a ? 1 + Math.floor(Math.random() * (1 + 2.5 * a)) : 0;
     for (let i = 0; i < pokes; i++) steps.push('poke');
     if (Math.random() < 0.2 + 0.7 * a) steps.push('rub');
+    // なついた猫は、カメラをぺろぺろなめる
+    if (Math.random() < 1.1 * (a - 0.25)) steps.push('lick');
     steps.push('look');
     this.peek = { steps, wait: 1.5 };
   }
@@ -348,6 +385,8 @@ export class CatBrain {
       k.hit = 0;
       this.onEvent?.('poke');
     }
+    // 舌がレンズに触れた
+    if (k.licks > 0 && (k.licks -= dt) <= 0) this.onEvent?.('lick');
     if (k.wait > 0 || err > 0.25 || !this.cat.canMove) return;
     const step = k.steps.shift();
     if (!step) {
@@ -358,7 +397,15 @@ export class CatBrain {
     }
     if (step === 'look') k.wait = rand(1.5, 4);
     if (step === 'sniff') this.cat.strike(Math.random() < 0.5 ? 'Idle_5' : 'Idle_7', 'alert');
-    if (step === 'rub') this.cat.strike('Caress_idle', 'alert');
+    if (step === 'rub') {
+      k.wait = 4;
+      this.cat.rubLean(3.6, Math.random() < 0.5 ? 1 : -1);
+    }
+    if (step === 'lick') {
+      k.wait = 3.6;
+      k.licks = 0.7;
+      this.cat.lickLens(3.2);
+    }
     if (step === 'poke') {
       k.clip = ['Attack_F', 'Attack_L', 'Attack_R'][Math.floor(Math.random() * 3)];
       k.hit = k.clip === 'Attack_F' ? 0.6 : 0.5;
@@ -380,7 +427,7 @@ export class CatBrain {
       if (!asleep && this.state !== 'jump') this.cat.attend(1.5); // ちらっとこちらを見るだけ
       return asleep ? 'sleeping' : 'ignore';
     }
-    const pos = cam.pos.clone().lerp(cam.near, a);
+    const pos = this.#beside(cam.pos.clone().lerp(cam.near, 0.75 + 0.25 * a), cam); // 手が届くくらいの所まで
     const face = Math.atan2(cam.eye.x - pos.x, cam.eye.z - pos.z);
     this.#approach({ zone: cam.zone, pos, face, action: cam.touch && Math.random() < 0.3 + a ? 'camera' : 'sit', extra: 4 + 8 * a, attend: 8, called: true, speed: 0.34 + 0.45 * a });
     return 'come';
@@ -396,16 +443,55 @@ export class CatBrain {
 
   // 今撫でられる状態か（歩いている・ジャンプしている・食べているときは撫でられない）
   get canPet() {
-    return ['idle', 'sit', 'lie', 'lick', 'sleep'].includes(this.state) && this.cat.ready && !this.cat.jumping;
+    return ['idle', 'sit', 'lie', 'lick', 'sleep', 'heso', 'belly', 'knead'].includes(this.state) && this.cat.ready && !this.cat.jumping;
   }
 
-  setPetting(on) {
+  // zone … 撫でられている場所（cat.js の petAt）  side … 体の左(1)か右(-1)か
+  setPetting(on, zone = 'head', side = 1) {
+    if (on && this.petting) {
+      this.petZone = zone;
+      this.cat.petAt(zone, side);
+      return true;
+    }
     if (on === this.petting) return this.petting;
     if (on && !this.canPet) return false;
     this.petting = on;
-    this.cat.setCaress(on); // 横向きに丸まって寝ているときは、起きずに寝たまま撫でられる
+    this.petZone = on ? zone : null;
+    if (on) this.cat.petAt(zone, side); // 丸まって寝ているときは、起きずに寝たまま撫でられる
+    else this.cat.setCaress(false);
     this.onChange?.(this.state);
     return on;
+  }
+
+  // 撫でられているあいだの気持ち。場所の好ききらいで、喜んだりいやがったりする
+  //   好き：あご・頬・頭・背中・しっぽの付け根  苦手：しっぽ・前足・（なついていないうちは）おなか
+  #feel(dt) {
+    const a = this.getAffection();
+    const rolled = this.state === 'belly' || this.state === 'heso';
+    const like = { chin: 1.3, cheek: 1.2, head: 1, rump: 0.9, back: 0.7, belly: rolled ? 1 : (a - 0.45) * 2, paw: rolled ? 0.5 : -0.7, tail: -1 }[this.petZone] ?? 0.5;
+    if (this.state === 'sleep' && this.cat.style !== '') return; // ぐっすり
+    if (like < 0) {
+      this.annoyed = (this.annoyed ?? 0) - like * dt;
+      if (this.annoyed > 1 + 3 * a) {
+        this.annoyed = 0;
+        this.bliss = 0;
+        this.onEvent?.(`no-${this.petZone}`);
+        if (this.perch) this.#leavePerch();
+        else this.#travel({ action: 'sit' });
+      }
+      return;
+    }
+    this.annoyed = Math.max(0, (this.annoyed ?? 0) - dt * 0.5);
+    this.bliss = (this.bliss ?? 0) + like * dt;
+    if (this.bliss < 6 || rolled || !['idle', 'sit', 'lie'].includes(this.state)) return;
+    // うっとりしてくると、ごろんと転がっておなかを見せたり、ふみふみしたりする
+    this.bliss = -4;
+    const soft = !this.perch || SOFT.includes(this.perch.id);
+    const wide = !this.perch || WIDE.includes(this.perch.id);
+    if (wide && a > 0.35 && Math.random() < 0.3 + 0.6 * a) {
+      this.enter('belly');
+      this.onEvent?.('belly');
+    } else if (soft && Math.random() < 0.3 + 0.5 * a) this.enter('knead');
   }
 
   // どこかへ向かう。ジャンプ中なら着地してから、高い所にいたら降りてから
@@ -423,6 +509,36 @@ export class CatBrain {
       return;
     }
     this.#travel(trip);
+  }
+
+  // すりすり：いちばん近い家具に、体の横を寄せる
+  #leanOn() {
+    const p = this.cat.root.position;
+    this.lean = null;
+    let best = 0.35;
+    for (const o of this.world[this.zone].obstacles) {
+      if (o.h < 0.2) continue;
+      const nx = THREE.MathUtils.clamp(p.x, o.minX, o.maxX);
+      const nz = THREE.MathUtils.clamp(p.z, o.minZ, o.maxZ);
+      const d = Math.hypot(p.x - nx, p.z - nz);
+      if (d < 0.02 || d > best) continue;
+      best = d;
+      // 家具の面に沿った向き（今の向きに近い方）
+      const out = Math.atan2(p.x - nx, p.z - nz);
+      const r = this.cat.root.rotation.y;
+      const along = Math.abs(angleDiff(r, out + Math.PI / 2)) < Math.PI / 2 ? out + Math.PI / 2 : out - Math.PI / 2;
+      const gap = 0.04 + 0.025 * this.cat.size;
+      this.lean = { face: along, pos: new THREE.Vector3(nx + Math.sin(out) * gap, p.y, nz + Math.cos(out) * gap) };
+      // 家具が体の左にあれば 1、右にあれば -1
+      this.cat.rubSide = Math.sin(out + Math.PI - along) > 0 ? 1 : -1;
+    }
+  }
+
+  #updateLean(dt) {
+    const p = this.cat.root.position;
+    const d = this.lean.pos.clone().sub(p).setY(0);
+    const step = Math.min(d.length(), 0.12 * dt);
+    if (step > 0.0005) p.add(d.setLength(step));
   }
 
   // ===================== おもちゃ遊び =====================
@@ -717,11 +833,14 @@ export class CatBrain {
       return;
     }
     this.halt(dt);
+    if (this.state === 'rub' && this.lean) this.#updateLean(dt);
 
     // 撫でられているあいだは、その場にとどまる
     // ただし続けて撫でられすぎると満足して離れていく（なついているほど長く撫でさせてくれる）
     if (this.petting) {
       this.petTime += dt;
+      this.#feel(dt);
+      if (!this.petting) return;
       if (this.petTime > 20 + 50 * this.getAffection()) {
         this.petTime = 0;
         this.onEvent?.('enough');
@@ -730,6 +849,7 @@ export class CatBrain {
       }
       return;
     }
+    this.bliss = Math.max(0, (this.bliss ?? 0) - dt * 0.4);
     this.petTime = Math.max(0, this.petTime - dt * 0.5); // 撫でていないと、だんだん落ち着く
 
     this.timer -= dt;
@@ -757,6 +877,8 @@ export class CatBrain {
     const r = Math.random();
     if ((done === 'eat' || done === 'meal') && r < 0.75) m.followUp = r < 0.4 ? 'lick' : 'groom';
     else if ((done === 'groom' || done === 'lick') && m.need.sleepy > 0.5 && r < 0.4) m.followUp = 'sleep';
+    else if (done === 'knead') m.followUp = r < 0.6 ? 'sleep' : 'lie';
+    else if (done === 'belly' && r < 0.4) m.followUp = 'heso';
     else if (done === 'lie' && m.need.sleepy > 0.55 && r < 0.6) m.followUp = 'sleep';
     else if (done === 'sleep') {
       m.need.sleepy *= 0.5;
@@ -954,6 +1076,11 @@ export class CatBrain {
     if (a.jumpTo) return this.jumpTo(to, { clear: 0.06 }, a.done);
     if (a.call) return a.call();
     if (a.playWand) return this.#beginWand();
+    // すりすりする前に、家具に沿って向き直る
+    if (a.action === 'rub' && !a.aligned) {
+      this.#leanOn();
+      if (this.lean) return void (this.arrival = { ...a, face: this.lean.face, aligned: true });
+    }
     if (a.zoom > 0) return this.#travel({ speed: rand(1.4, 1.9), zone: this.zone, action: 'idle', zoom: a.zoom - 1 });
     if (a.called) this.onEvent?.('arrived');
     if (a.action === 'camera') return this.#lens() ? this.#peek() : this.enter('sit');
@@ -1009,7 +1136,7 @@ export class CatBrain {
     const act = activity(this.getHour());
     m.need.sleepy = THREE.MathUtils.clamp(1 - act + rand(-0.25, 0.25), 0.05, 1);
     const night = isNight(this.getHour());
-    const zone = this.cat.look.id === 'home' || Math.random() < 0.6 ? (Math.random() < (night ? 0.03 : 0.2) ? 'garden' : 'inside') : 'garden';
+    const zone = this.resident || Math.random() < 0.6 ? (Math.random() < (night ? 0.03 : 0.2) ? 'garden' : 'inside') : 'garden';
     const beds = this.#groundPerches(zone);
     if (beds.length && Math.random() < 0.75 - 0.35 * act) {
       const perch = pick(beds.map((p) => ({ p, w: 0.5 + (p.actions.sleep ?? 0) }))).p;

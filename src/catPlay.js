@@ -106,7 +106,8 @@ export class CatPlay {
       this.goTime = 0;
       cat.setPose('alert');
     } else if (phase === 'stalk') {
-      this.wait = this.wandMode ? rand(0.7, 2.2) : rand(1.4, 3.4);
+      this.wait = this.wandMode ? rand(0.9, 2.2) : rand(1.4, 3.4);
+      this.wiggled = false;
       cat.setPose('crouch');
     } else if (phase === 'pounce') {
       const { dist } = this.#rel();
@@ -361,6 +362,12 @@ export class CatPlay {
           this.#moveTo(dt, toy.pos.clone().setY(0), 0.16); // じりじり忍び寄る
         } else {
           this.#face(dt, rel.want);
+        }
+        // 飛びかかる直前に、お尻をフリフリする
+        if (!this.wiggled && this.t > this.wait - 0.9 && cat.clipName.startsWith('CrouchIdle_loop')) {
+          this.wiggled = true;
+          this.wait = this.t + rand(1, 1.7);
+          cat.wiggle(this.wait - this.t);
         }
         // ねこじゃらしが動いた瞬間や、狙いが定まったら飛びかかる
         const tempt = this.wandMode && toy.speed > 0.3 && this.t > 0.5;

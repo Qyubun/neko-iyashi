@@ -31,7 +31,7 @@ export const isDaytime = (h) => h >= 8 && h < 16;
 const GROW = { sleepy: 1 / 420, hungry: 1 / 900, thirsty: 1 / 700, dirty: 1 / 300, playful: 1 / 260, lonely: 1 / 240, claws: 1 / 420, curious: 1 / 150 };
 // していると1秒ごとに減る量
 const EASE = {
-  sleep: { sleepy: 1 / 130 }, lie: { sleepy: 1 / 500 }, meal: { hungry: 1 / 9 }, eat: { hungry: 1 / 9 }, drink: { thirsty: 1 / 7 },
+  sleep: { sleepy: 1 / 130 }, lie: { sleepy: 1 / 500 }, heso: { sleepy: 1 / 220 }, belly: { lonely: 1 / 25 }, knead: { lonely: 1 / 60 }, rub: { lonely: 1 / 30 }, meal: { hungry: 1 / 9 }, eat: { hungry: 1 / 9 }, drink: { thirsty: 1 / 7 },
   groom: { dirty: 1 / 16 }, lick: { dirty: 1 / 18 }, play: { playful: 1 / 45, curious: 1 / 60 }, zoom: { playful: 1 / 14, curious: 1 / 20 },
   scratch: { claws: 1 / 6 }, camera: { lonely: 1 / 22 }, social: { lonely: 1 / 30, playful: 1 / 60 }, walk: { curious: 1 / 25 }, sniff: { curious: 1 / 10 },
 };

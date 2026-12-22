@@ -6,8 +6,8 @@
 // 開発用：動きを1つずつ再生して確かめるページ（公開版には入らない）
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { loadCatModel } from '/src/catModel.js';
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+import { loadCat } from '/src/catModel.js';
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(devicePixelRatio);
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene(); scene.background = new THREE.Color('#9a9a9a');
@@ -17,11 +17,11 @@ const ctl = new OrbitControls(cam, renderer.domElement); ctl.target.set(0, 0.2, 
 scene.add(new THREE.HemisphereLight('#fff', '#666', 2));
 const sun = new THREE.DirectionalLight('#fff', 2.5); sun.position.set(1, 2, 1.5); scene.add(sun);
 scene.add(new THREE.GridHelper(2, 20));
-const gltf = await loadCatModel();
+const gltf = await loadCat({ body: new URLSearchParams(location.search).get('body') ?? 'simple' });
 scene.add(gltf.scene);
 const mixer = new THREE.AnimationMixer(gltf.scene);
 const bones = []; gltf.scene.traverse((o) => o.isBone && bones.push(o.name));
-window.__v = { gltf, mixer, bones, scene, cam, ctl, renderer };
+window.__v = { THREE, gltf, mixer, bones, scene, cam, ctl, renderer };
 let cur;
 const info = document.getElementById('info');
 for (const clip of gltf.animations) {

@@ -21,12 +21,19 @@
 //   cat.say(秒)         … その秒数だけ口を開ける（鳴き声に合わせる）
 //   cat.onClip          … クリップが切り替わるたびに名前を知らせる先（音を鳴らすのに使う）
 //   cat.strike(名前, 姿勢) … 遊びの動き（飛びかかる・前足で叩く）を今すぐ流す。終わったら「姿勢」に戻る
+//   cat.yawn()          … 静かな動きになったら、あくびをする
+//   cat.wiggle(秒)      … お尻をフリフリする（飛びかかる前）
+//   cat.lickLens(秒) / cat.rubLean(秒, 側) … カメラをなめる／体を押しつける
+//   cat.petAt(場所, 側) … 撫でられている場所（'head' 'cheek' 'chin' 'back' 'rump' 'tail' 'paw' 'belly'）
+//   cat.setCollar(色)   … 首輪をつける（null で外す）
 //   cat.clipName / cat.clipTime … 今流しているクリップの名前と、始まってからの秒数
 //
 // 猫の正面は +z 方向。単位はメートル
 
 import * as THREE from 'three';
 import { loadCat } from './catModel.js';
+import { applyPose, bellyUp, curl, knead, wiggle, yawn, lickLens, rubLean, PET, Layer, lidClosed } from './catMoves.js';
+import { addCollar } from './collar.js';
 
 const GRAVITY = 9.8;
 
@@ -46,8 +53,15 @@ const FADE = 0.35; // クリップを切り替えるときに混ぜる時間（�
 //   exit ：その姿勢をやめるときに流すクリップ
 //   base ：体の形（立つ・座る・香箱座り・横向き）。形が変わるときだけ、つなぎの動きを入れる
 //   asleep：眠っているか（寝入る動きと、目を覚ます動きが入る）
+//   hold ：[クリップ, 秒] その瞬間の形で止めて、土台にする
+//   move ：クリップの上に重ねる、自作の動き（catMoves.js）。in / out は重ね始めと終わりにかける秒数
+//   slow ：体を転がすなど大きく変わる動き。やめるときは、元の形に戻ってから次へ進む
 const SLEEP_BELLY = { base: 'belly', asleep: true, loop: { Lie_belly_sleep: 1 } };
 const SLEEP_SIDE = { base: 'side', asleep: true, loop: { Lie_side_sleep: 1 } };
+// アンモニャイト：頭としっぽがくっつくくらい、まん丸になって眠る
+const SLEEP_CURL = { base: 'side', asleep: true, loop: { Lie_side_sleep: 1 }, move: (t) => curl(t), in: 2.5, out: 1.2, name: 'curl' };
+const rolled = (t, cat) => bellyUp(t, { awake: cat.awake, paddle: cat.paddle });
+const ROLL = { base: 'side', hold: ['Lie_side_loop_2', 2.4], loop: { Lie_side_loop_2: 1 }, move: rolled, in: 1.5, out: 1.1, slow: true };
 const PROGRAMS = {
   stand: {
     // Idle_3は鳴く、Idle_4は伸び、Scratchingは後ろ足で耳をかく
@@ -57,7 +71,10 @@ const PROGRAMS = {
   sit: { base: 'sit', loop: { Sit_loop_1: 4, Sit_loop_2: 3, Sit_loop_3: 0.6, Sit_loop_4: 0.6 } },
   // 座ったまま毛づくろいを続ける（ほかの猫をなめてあげるときにも使う）
   lick: { base: 'sit', loop: { Sit_loop_3: 2, Sit_loop_4: 2 } },
-  sleep: [SLEEP_SIDE, SLEEP_BELLY],
+  sleep: [SLEEP_SIDE, SLEEP_BELLY, SLEEP_CURL],
+  heso: { ...ROLL, awake: 0 }, // へそ天で寝る
+  belly: { ...ROLL, awake: 1 }, // おなかを見せて、撫でてほしがる
+  knead: { base: 'sit', loop: { Sit_loop_1: 1 }, move: (t) => knead(t), in: 0.8, out: 0.6 }, // ふみふみ
   // 起きたまま横になってくつろぐ
   lie: [
     { base: 'belly', loop: { Lie_belly_loop_1: 3, Lie_belly_loop_2: 2, Lie_belly_loop_3: 1 } },
@@ -68,7 +85,7 @@ const PROGRAMS = {
   eat: { enter: ['EatDrink_start'], loop: { Eating: 1 }, exit: ['EatDrink_end'] }, // かがんで食べる
   drink: { enter: ['EatDrink_start'], loop: { Drinking: 1 }, exit: ['EatDrink_end'] }, // かがんで水を飲む
   scratch: { loop: { SharpenClaws_Vert: 1 } }, // 立ち上がって柱で爪をとぐ
-  rub: { loop: { Caress_idle: 1 } }, // 立ったまま体をすりつける
+  rub: { loop: { Idle_8: 1 }, move: (t, cat) => rubLean(t, cat.rubSide), in: 0.7, out: 0.6 }, // 家具に体をすりつける
   hiss: { enter: ['Combat_start'], loop: { Combat_loop: 1 }, exit: ['Combat_end'] }, // 背中を丸めて威嚇する
   // 遊んでいるとき：立ってじっと獲物（おもちゃ）を見る
   alert: { loop: { Idle_8: 2, Idle_1: 1 } },
@@ -112,6 +129,8 @@ const INTERRUPTIBLE = new Set([
 
 // 「カメラの方を見る」をしてよいクリップ（頭を大きく動かす動きでは見ない）
 const CAN_LOOK = new Set(['Idle_8', 'Idle_1', 'Sit_loop_1', 'Lie_belly_loop_1']);
+// 口や首を自由に動かせる、静かなクリップ（この間だけ、あくびをする）
+const CALM = new Set([...CAN_LOOK, 'Lie_side_loop_1', 'Sit_loop_2']);
 // 続けて何度もすると不自然な動き：一度したら、この秒数はしない
 const COOLDOWN = { Idle_3: 45, Idle_4: 70, Scratching: 60, Idle_2: 14, Sit_loop_3: 16, Sit_loop_4: 16 };
 
@@ -128,8 +147,6 @@ const MOVABLE = new Set(['stand', 'alert', 'crouch']);
 const BEND_BONES = [['spine_02', 0.08], ['spine_03', 0.12], ['spine_04', 0.15], ['spine_05', 0.17], ['neck', 0.2], ['head', 0.28]];
 // しっぽは少し遅れて、反対側へ流れるようについてくる
 const TAIL_BONES = [['tail_01', 0.15], ['tail_02', 0.2], ['tail_03', 0.22], ['tail_04', 0.22], ['tail_05', 0.21]];
-
-const LID_CLOSED = -0.3; // まぶたの骨を閉じたときの角度（モデルを調べて決めた値）
 
 function pickWeighted(table) {
   const entries = Object.entries(table);
@@ -172,6 +189,17 @@ export class Cat {
     this.sayTime = 0; // 口を開けている残り時間（秒）
     this.mouthOpen = 0; // 口の開き具合（0〜1、なめらかに変わる）
     this.onClip = null;
+    this.body = new Layer(); // 姿勢に重ねる自作の動き（へそ天・ふみふみなど）
+    this.gesture = new Layer(); // 少しのあいだだけ重ねる動き（あくび・撫でられた反応など）
+    this.awake = 0; // 仰向けのとき、起きているか（0〜1）
+    this.paddle = 0; // 仰向けで、前足をちょいちょい動かす強さ
+    this.wantPaddle = 0;
+    this.rubSide = 1; // すりつける側（1:左 -1:右）
+    this.unroll = false; // 仰向けから、元の形へ戻っている途中か
+    this.held = false; // 1つの形で止めているか
+    this.yawnSoon = false;
+    this.petZone = null;
+    this.collarColor = null;
 
     // プログラムで上乗せする動きの状態
     this.blinkTimer = 2;
@@ -209,9 +237,9 @@ export class Cat {
       });
       this.root.add(this.model);
       this.bones = {};
-      for (const name of ['neck', 'head', 'mouth', 'eyelidL', 'eyelidR', ...BEND_BONES.map((b) => b[0]), ...TAIL_BONES.map((b) => b[0])]) {
-        this.bones[name] = this.model.getObjectByName(name);
-      }
+      this.model.traverse((o) => o.isBone && (this.bones[o.name] = o));
+      this.boneSize = this.look.body === 'kitten' ? 0.58 : 1;
+      if (this.collarColor) this.#putCollar();
       this.mixer = new THREE.AnimationMixer(this.model);
       this.clips = Object.fromEntries(gltf.animations.map((c) => [c.name, c]));
       this.ready = true;
@@ -241,7 +269,7 @@ export class Cat {
 
   // 今すぐ歩き出せるか
   get canMove() {
-    return this.ready && !this.jumpState && MOVABLE.has(this.poseName) && this.queue.length === 0 && INTERRUPTIBLE.has(this.actName);
+    return this.ready && !this.unroll && !this.jumpState && MOVABLE.has(this.poseName) && this.queue.length === 0 && INTERRUPTIBLE.has(this.actName);
   }
 
   get clipName() {
@@ -260,6 +288,9 @@ export class Cat {
     this.queue = [];
     this.poseName = pose;
     this.program = PROGRAMS[pose];
+    this.unroll = false;
+    this.body.set(null);
+    this.gesture.set(null);
     this.#play(name, { fade: 0.18 });
   }
 
@@ -307,36 +338,101 @@ export class Cat {
     this.jumpState = { phase: 'crouch', kind, from, to: to.clone(), arc, launch: start[1], t: 0, clipAge: 0, grab };
     this.queue = [];
     this.caressClip = null;
+    this.gesture.set(null);
     this.#play(start[0], { fade: 0.18, timeScale: rate });
   }
 
   // 外から呼ぶ：撫でられ始めた(true)／撫でるのをやめた(false)
-  // 立っている・座っている・香箱座りで寝ているときは、撫でられたときの動きに切り替える
-  // （横向きに丸まってぐっすり寝ているときは、起きずにそのまま寝ている。そのときは false を返す）
+  // 撫でられている場所（petAt）に合った動きに切り替える
+  // （丸まってぐっすり寝ているときは、起きずにそのまま寝ている。そのときは false を返す）
   setCaress(on) {
     if (!this.ready) return false;
-    if (on) {
-      if (this.caressClip) return true;
-      const clip = this.#caressFor();
-      if (!clip) return false;
-      this.caressClip = clip;
-      if (clip === 'Caress_lie') this.queue.push('Lie_belly_sleep_end'); // 寝ていたら、まず目を覚ます
-    } else {
+    if (!on) {
+      this.petZone = null;
+      this.wantPaddle = 0;
+      if (this.gesture.next?.pet) this.gesture.set(null);
       if (!this.caressClip) return false;
       if (this.caressClip === 'Caress_lie') this.queue.push('Lie_belly_sleep_start'); // また眠りに戻る
       this.caressClip = null;
+      if (this.#canSwitch) this.#playNext();
+      return true;
     }
-    if (INTERRUPTIBLE.has(this.actName)) this.#playNext();
+    return this.petAt(this.petZone ?? 'head', this.petSide ?? 1);
+  }
+
+  // 外から呼ぶ：今撫でられている場所。side … 1:体の左側 -1:右側
+  petAt(zone, side = 1) {
+    if (!this.ready || this.queue.length || this.jumpState) return false; // 座りかけなど、姿勢が変わる途中は待つ
+    this.petZone = zone;
+    this.petSide = side;
+    const { program } = this;
+    if (program.slow) {
+      // 仰向け：おなかを撫でると、前足でじゃれる
+      this.wantPaddle = zone === 'belly' || zone === 'paw' ? 1 : 0;
+      this.gesture.set({ move: PET.rolled, pet: true, in: 0.6, out: 0.6 });
+      return true;
+    }
+    if (program.asleep) {
+      // 香箱座りで寝ているときは目を覚まして喜ぶ。丸まっているときは寝たまま
+      if (!program.loop.Lie_belly_sleep) return false;
+      this.#caress('Caress_lie');
+      return true;
+    }
+    const standing = !program.base;
+    // 頭は、モデルに入っている「撫でられる動き」。ほかの場所は、静かな動きの上に自作の反応を重ねる
+    const clips = { undefined: ['Caress_idle', 'Idle_8'], sit: ['Caress_sit', 'Sit_loop_1'], belly: [null, 'Lie_belly_loop_1'], side: [null, 'Lie_side_loop_1'] }[program.base];
+    const whole = zone === 'head' && clips[0];
+    this.#caress(whole || clips[1]);
+    if (whole) this.gesture.set(null);
+    else {
+      const key = PET[zone] ? zone : 'back';
+      const ctx = { standing, side };
+      if (this.gesture.next?.key !== key + side) this.gesture.set({ key: key + side, move: (t) => PET[key](t, ctx), pet: true, in: 0.45, out: 0.35 });
+    }
     return true;
   }
 
-  // 今の姿勢に合う「撫でられたときの動き」
-  #caressFor() {
-    if (this.queue.length || this.jumpState) return null; // 座りかけなど、姿勢が変わる途中は待つ
-    if (this.poseName === 'stand') return 'Caress_idle';
-    if (this.program.base === 'sit') return 'Caress_sit';
-    if (this.poseName === 'sleep' && this.program.loop.Lie_belly_sleep) return 'Caress_lie';
-    return null;
+  #caress(clip) {
+    if (this.caressClip === clip) return;
+    this.caressClip = clip;
+    if (clip === 'Caress_lie') this.queue.push('Lie_belly_sleep_end'); // 寝ていたら、まず目を覚ます
+    if (this.#canSwitch) this.#playNext();
+  }
+
+  // ----- 自作の動き -----
+
+  yawn() {
+    this.yawnSoon = true;
+  }
+
+  wiggle(sec) {
+    this.gesture.set({ move: wiggle, dur: sec, in: 0.2, out: 0.15 });
+  }
+
+  lickLens(sec) {
+    this.gesture.set({ move: lickLens, dur: sec, in: 0.35, out: 0.35, look: true });
+  }
+
+  rubLean(sec, side) {
+    this.gesture.set({ move: (t) => rubLean(t, side), dur: sec, in: 0.6, out: 0.6 });
+  }
+
+  // 今どんな寝方をしているか（'curl' ならアンモニャイト）
+  get style() {
+    return this.program.name ?? '';
+  }
+
+  // ----- 首輪 -----
+
+  setCollar(color) {
+    if (color === this.collarColor) return;
+    this.collarColor = color;
+    if (this.ready) this.#putCollar();
+  }
+
+  #putCollar() {
+    this.collar?.removeFromParent();
+    this.collar = this.collarColor ? addCollar(this.model, this.look.body ?? 'simple', this.collarColor) : null;
   }
 
   // 外から呼ぶ：鳴き声に合わせて、seconds 秒だけ口を開ける
@@ -353,7 +449,8 @@ export class Cat {
   }
 
   // 外から呼ぶ：姿勢を切り替える
-  setPose(name) {
+  // style … 寝方を決めたいとき（'curl' ならアンモニャイト）
+  setPose(name, style = null) {
     if (!PROGRAMS[name] || name === this.poseName) return;
     // 撫でられている途中なら、それをやめてから
     // （香箱座りで撫でられていたときは目が覚めているので、「目を覚ます」動きは飛ばす）
@@ -361,20 +458,43 @@ export class Cat {
     this.caressClip = null;
     let next = PROGRAMS[name];
     // 何種類かある姿勢（寝る・横になる）は、今の体の形に近いものを優先し、なければランダムに選ぶ
-    if (Array.isArray(next)) next = next.find((p) => p.base === this.program.base) ?? next[Math.floor(Math.random() * next.length)];
+    if (Array.isArray(next)) {
+      const same = next.filter((p) => p.base === this.program.base);
+      const list = same.length ? same : next;
+      next = next.find((p) => style && p.name === style) ?? list[Math.floor(Math.random() * list.length)];
+    }
     // （前の姿勢へ移る途中なら、それを流し終えてから移る）
     let steps = transition(this.program, next);
     if (wasAwakeLie) steps = steps.filter((n) => n !== 'Lie_belly_sleep_end');
     this.queue = [...this.queue, ...steps];
     this.poseName = name;
+    // 仰向けから起きるときは、先に体を元へ転がしてから次のクリップへ
+    if (this.program.slow && !next.slow && this.body.now) this.unroll = true;
     this.program = next;
-    if (this.ready && INTERRUPTIBLE.has(this.actName)) this.#playNext();
+    this.petZone = null;
+    this.wantPaddle = 0;
+    this.gesture.set(null);
+    this.body.set(null); // 新しい姿勢の動きは、つなぎのクリップが終わってから重ねる（update）
+    if (next.slow && this.held) this.body.set(this.body.now); // 仰向けどうしなら、そのまま
+    if (this.#canSwitch) this.#playNext();
+  }
+
+  // 今すぐ次のクリップへ切り替えてよいか
+  get #canSwitch() {
+    return this.ready && !this.unroll && INTERRUPTIBLE.has(this.actName);
   }
 
   // ===================== クリップの切り替え =====================
 
   // 順番待ちの先頭、なければ今の姿勢の loop から1つ選んで流す
   #playNext() {
+    if (!this.queue.length && !this.caressClip && this.program.hold) {
+      if (this.held) return;
+      const [clip, at] = this.program.hold;
+      this.#play(clip, { timeScale: 0, from: at, fade: 0.7 });
+      this.held = true;
+      return;
+    }
     const name = this.queue.length ? this.queue.shift() : this.caressClip ?? this.#pickLoop();
     this.#play(name);
   }
@@ -383,22 +503,24 @@ export class Cat {
   #pickLoop() {
     const loop = this.program.loop;
     const names = Object.keys(loop);
-    if (this.attention > 0) {
-      const calm = Object.keys(loop).find((n) => CAN_LOOK.has(n));
+    if (this.attention > 0 || this.yawnSoon || this.gesture.now) {
+      const calm = Object.keys(loop).find((n) => CALM.has(n));
       if (calm) return calm;
     }
     // 同じ動きを続けてしない（ほかに選べるものがあれば、直前の動きと、しばらく休ませる動きを外す）
     const fresh = names.filter((n) => n !== this.actName && this.clock - (this.lastPlayed[n] ?? -999) > (COOLDOWN[n] ?? 0));
-    if (names.length < 3) return pickWeighted(loop);
+    if (names.length < 3) return pickWeighted(this.held ? Object.fromEntries(names.filter((n) => n !== this.actName).map((n) => [n, 1])) : loop);
     const list = fresh.length ? fresh : names;
     return pickWeighted(Object.fromEntries(list.map((n) => [n, loop[n]])));
   }
 
-  #play(name, { loop = false, timeScale = 1, fade = FADE } = {}) {
+  #play(name, { loop = false, timeScale = 1, fade = FADE, from = 0 } = {}) {
     const clip = this.clips[name];
     if (!clip) return;
     this.lastPlayed[name] = this.clock;
-    if (name === this.actName && this.act) {
+    const wasHeld = this.held;
+    this.held = false;
+    if (name === this.actName && this.act && !wasHeld) {
       // 同じクリップをもう一度：頭から流し直す
       this.act.reset().play();
       return;
@@ -408,8 +530,9 @@ export class Cat {
     act.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
     act.clampWhenFinished = true; // 最後の形で止める（次へ混ぜるあいだ形を保つ）
     act.timeScale = timeScale;
+    act.time = from;
     act.play();
-    if (this.act) act.crossFadeFrom(this.act, fade, false);
+    if (this.act && this.act !== act) act.crossFadeFrom(this.act, fade, false);
     this.act = act;
     this.actName = name;
     this.onClip?.(name);
@@ -429,20 +552,72 @@ export class Cat {
     if (!this.jumpState && (this.canMove || LOCOMOTION.has(this.actName))) this.#locomotion(walkSpeed, turnRate, turnErr);
 
     // 2. 今のクリップが終わりに近づいたら、次のクリップへ
-    if (!LOCOMOTION.has(this.actName) && !this.jumpState) {
+    if (this.unroll) {
+      // 仰向けから、ほとんど元の形に戻ったら次へ
+      if (!this.body.now || this.body.k < 0.15) {
+        this.unroll = false;
+        this.#playNext();
+      }
+    } else if (!LOCOMOTION.has(this.actName) && !this.jumpState) {
       const a = this.act;
       if (a && a.time >= a.getClip().duration - FADE) this.#playNext();
     }
 
+    this.#restoreBones();
     this.mixer.update(dt);
+    this.#saveBones();
 
     // 3. プログラムで上乗せ：体のしなり・カメラの方を見る・まばたき
     this.root.updateMatrixWorld(true);
     this.#bendBody(dt, walkSpeed, turnErr);
     this.#tilt(dt);
+    this.#bodyMove(dt);
     this.#look(dt, lookAt, watch);
+    this.#gestureMove(dt);
     this.#blinkEyes(dt);
     this.#moveMouth(dt);
+  }
+
+  // クリップだけの骨の形を覚えておき、次の計算の前に戻す
+  // （クリップの値が前と同じだと骨に書き込まれないので、戻さないと上乗せした動きが積み重なってしまう）
+  #saveBones() {
+    this.plain ??= Object.values(this.bones).map((bone) => ({ bone, p: new THREE.Vector3(), q: new THREE.Quaternion() }));
+    for (const o of this.plain) {
+      o.p.copy(o.bone.position);
+      o.q.copy(o.bone.quaternion);
+    }
+  }
+
+  #restoreBones() {
+    for (const o of this.plain ?? []) {
+      o.bone.position.copy(o.p);
+      o.bone.quaternion.copy(o.q);
+    }
+  }
+
+  // 姿勢に重ねる自作の動き（へそ天・ふみふみ・アンモニャイトなど）
+  #bodyMove(dt) {
+    const p = this.program;
+    // つなぎのクリップ（座り始めなど）が終わってから重ね始める
+    if (p.move && !this.queue.length && !this.jumpState && (this.held || p.loop[this.actName])) this.body.set(p);
+    const ease = Math.min(1, dt * 1.6);
+    if (p.awake !== undefined) this.awake += (Math.max(p.awake, this.petZone ? 0.6 : 0) - this.awake) * ease;
+    this.paddle += (this.wantPaddle - this.paddle) * ease * 1.5;
+    this.body.update(dt);
+    if (this.body.now) applyPose(this.model, this.bones, this.body.now.move(this.body.t, this), this.body.w, this.boneSize);
+  }
+
+  // 少しのあいだだけ重ねる動き（あくび・撫でられた反応・お尻フリフリなど）
+  #gestureMove(dt) {
+    const g = this.gesture;
+    if (this.yawnSoon && !g.now && !g.next && CALM.has(this.actName) && !this.caressClip) {
+      this.yawnSoon = false;
+      this.slowBlink = 0;
+      g.set({ move: (t) => yawn(Math.min(1, t / 3)), dur: 3, in: 0.1, out: 0.25 });
+      this.onClip?.('yawn');
+    }
+    g.update(dt);
+    if (g.now) applyPose(this.model, this.bones, g.now.move(g.t), g.w, this.boneSize);
   }
 
   // 鳴き声に合わせて口を開ける（クリップの口の動きに上乗せする）
@@ -600,7 +775,9 @@ export class Cat {
     }
     // おもちゃを追っているときは、そちらをずっと見る
     if (watch) lookAt = watch;
-    const allowed = lookAt && (watch ? CAN_WATCH.has(this.actName) : CAN_LOOK.has(this.actName));
+    // 自作の動きで頭を動かしているあいだは、そちらに任せる
+    const own = this.body.now || (this.gesture.now && !this.gesture.now.look && this.gesture.now.move !== wiggle);
+    const allowed = lookAt && !own && (watch ? CAN_WATCH.has(this.actName) : CAN_LOOK.has(this.actName));
     const want = allowed && (watch || this.lookWant) ? 1 : 0;
     this.lookAmount += (want - this.lookAmount) * Math.min(1, dt * 2.5);
     if (this.lookAmount < 0.01 || !lookAt) return;
@@ -656,10 +833,10 @@ export class Cat {
       }
     }
     // 撫でられているあいだは、気持ちよさそうに目を細める
-    if (this.caressClip && this.actName.startsWith('Caress')) close = Math.max(close, 0.55);
+    if (this.caressClip && this.actName.startsWith('Caress')) close = Math.max(close, 0.95);
     if (close <= 0) return;
     for (const lid of [this.bones.eyelidL, this.bones.eyelidR]) {
-      lid.rotation.x = THREE.MathUtils.lerp(lid.rotation.x, LID_CLOSED, close);
+      lid.rotation.x = THREE.MathUtils.lerp(lid.rotation.x, lidClosed(this.boneSize), close);
     }
   }
 }

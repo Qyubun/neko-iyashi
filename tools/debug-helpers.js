@@ -121,9 +121,91 @@ window.runSim = (minutes = 2, { poke = true, dt = 1 / 20 } = {}) => {
       }
     }
     for (let a = 0; a < up.length; a++) for (let b = a + 1; b < up.length; b++) {
-      if (up[a].cat.root.position.distanceTo(up[b].cat.root.position) < 0.12) r.overlap++;
+      if (up[a].cat.root.position.distanceTo(up[b].cat.root.position) < 0.12) { r.overlap++; const k = `${up[a].brain.state}+${up[b].brain.state}`; (r.overlapOf ??= {})[k] = (r.overlapOf[k] ?? 0) + 1; }
     }
   }
   r.min += minutes;
   return JSON.stringify(r);
+};
+
+// ===== 動きのコマ撮り =====
+// film([{ one, pose, times, view, label, start }], 列の数, 幅)
+//   猫を床に置いて pose（姿勢の名前か関数）を始め、times（秒）ごとの形を並べて表示する
+window.catOf = async (id) => {
+  let one = N.herd.cats.find((c) => c.look.id === id);
+  if (!one) one = N.herd.invite(id);
+  while (!one.cat.ready) await window.tick();
+  one.started = true;
+  one.cat.root.visible = true;
+  return one;
+};
+const VIEWS = { a: [0.75, 0.55, 0.85], l: [1.1, 0.2, 0], r: [-1.1, 0.2, 0], f: [0, 0.35, 1.1], t: [0.01, 1.2, 0], b: [0.75, 0.5, -0.85] };
+window.poseAs = (one, dt, opt = {}) => one.cat.update(dt, 0, { lookAt: null, ...opt });
+window.lowestOf = (cat) => {
+  const p = new N.THREE.Vector3();
+  let low = 9;
+  cat.root.updateMatrixWorld(true);
+  cat.model.traverse((o) => {
+    if (!o.isSkinnedMesh || o.userData.collar) return;
+    o.skeleton.update();
+    for (let i = 0; i < o.geometry.attributes.position.count; i += 5) low = Math.min(low, o.localToWorld(o.getVertexPosition(i, p)).y);
+  });
+  return +(low - cat.root.position.y).toFixed(3);
+};
+window.film = (rows, cols, w = 200, h = 160) => {
+  N.paused = true;
+  document.getElementById('film')?.remove();
+  const src = document.getElementById('scene');
+  const out = document.createElement('canvas');
+  out.id = 'film';
+  const total = rows.reduce((s, r) => s + r.times.length, 0);
+  out.width = cols * w;
+  out.height = Math.ceil(total / cols) * h;
+  out.style.cssText = `position:fixed;left:0;top:0;z-index:99;width:${Math.min(innerWidth, cols * w)}px`;
+  out.onclick = () => out.remove();
+  document.body.append(out);
+  const g = out.getContext('2d');
+  let n = 0;
+  const lows = [];
+  const spot = new N.THREE.Vector3(0.5, 0, 1.2);
+  for (const r of rows) {
+    const { cat } = r.one;
+    for (const c of N.herd.cats) c.cat.root.visible = c === r.one;
+    cat.root.position.copy(spot);
+    cat.root.rotation.y = 0;
+    if (r.start !== 'keep') {
+      cat.setPose(r.start ?? 'stand');
+      for (let i = 0; i < 200; i++) poseAs(r.one, 1 / 30);
+    }
+    if (typeof r.pose === 'function') r.pose(cat);
+    else cat.setPose(r.pose);
+    let t = 0;
+    for (const until of r.times) {
+      for (; t < until; t += 1 / 30) {
+        poseAs(r.one, 1 / 30, r.opt);
+        if (r.low) lows.push([r.label ?? r.pose, +t.toFixed(1), lowestOf(cat)]);
+      }
+      const v = VIEWS[r.view ?? 'a'];
+      const k = r.zoom ?? cat.size * 0.8 + 0.2;
+      N.camera.aspect = src.width / src.height;
+      look(spot.x + v[0] * k, v[1] * k, spot.z + v[2] * k, spot.x, r.ty ?? 0.13 * k, spot.z, 42);
+      // 画面の描画は main.js の描き方をそのまま使う
+      N.photo.draw();
+      const s = Math.max(w / src.width, h / src.height);
+      const x = (n % cols) * w;
+      const y = Math.floor(n / cols) * h;
+      g.save();
+      g.beginPath();
+      g.rect(x, y, w, h);
+      g.clip();
+      g.drawImage(src, x + (w - src.width * s) / 2, y + (h - src.height * s) / 2, src.width * s, src.height * s);
+      g.restore();
+      g.fillStyle = '#0f0';
+      g.font = '12px sans-serif';
+      g.fillText(`${r.label ?? r.pose} ${until}`, x + 4, y + 13);
+      n++;
+    }
+  }
+  for (const c of N.herd.cats) c.cat.root.visible = true;
+  return lows;
 };

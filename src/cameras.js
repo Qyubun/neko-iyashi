@@ -154,8 +154,9 @@ export class CameraRig {
     this.camera.rotateX(Math.sin(this.time * 31 + 1) * k * 0.7);
   }
 
-  next() {
-    this.index = (this.index + 1) % CAMERAS.length;
+  // 番号のカメラに切り替える
+  select(index) {
+    this.index = index;
     localStorage.setItem(STORAGE_KEY, this.current.id);
     this.view = { yaw: 0, pitch: 0, zoom: 1 };
     this.goal = { yaw: 0, pitch: 0, zoom: 1 };

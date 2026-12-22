@@ -1,6 +1,7 @@
 // 家にいる猫ぜんぶをまとめるファイル
 //
 // ・この家の猫（いつも1匹）と、外から遊びに来る猫（0〜5匹）を受け持つ
+// ・首輪をつけた猫は、この家で暮らすようになり、いつもいる
 // ・何匹いるかは COUNT の確率で決める（たいてい1匹。多いほどめったにない）
 // ・遊びに来る猫は、塀をこえるか、塀の抜け穴をくぐって庭に入り、また帰っていく
 // ・猫どうしの体の当たり判定もここで行う
@@ -36,10 +37,29 @@ export class Herd {
     this.social = new Social({ getHour, onHiss: (cat) => this.onHiss?.(cat) });
     this.home = this.#add(HOME_CAT);
     // 開いたときに、もう遊びに来ている猫もいる
-    const n = drawCount();
-    for (let i = 1; i < n; i++) this.#add(this.#someone());
-    this.want = n;
+    for (const id of this.bond.residents) this.#add(VISITORS.find((v) => v.id === id));
+    this.want = this.#draw();
+    while (this.cats.length < this.want) this.#add(this.#someone());
     this.timer = rand(...RETHINK);
+  }
+
+  // 何匹いるようにするか：暮らしている猫 ＋ 遊びに来る猫
+  #draw() {
+    return Math.min(6, this.bond.residents.length + drawCount());
+  }
+
+  // いつもこの家にいる猫か
+  #lives(look) {
+    return look.id === 'home' || !!this.bond.collars[look.id];
+  }
+
+  // 首輪をつける・外す（color が null なら外す）。つけられなければ false
+  setCollar(one, color) {
+    if (one.leaving || !this.bond.setCollar(one.look.id, color)) return false;
+    one.cat.setCollar(color);
+    one.brain.resident = this.#lives(one.look);
+    this.want = Math.max(this.want, this.bond.residents.length + 1);
+    return true;
   }
 
   // 今いない猫から1匹選ぶ
@@ -52,17 +72,19 @@ export class Herd {
   #add(look, gate = null) {
     const cat = new Cat(look);
     const brain = new CatBrain(cat, this.world, this.getHour, {
-      // 遊びに来る猫は、人なつこさによってなつき度の効き方が変わる
-      getAffection: () => this.bond.ratio * (look.id === 'home' ? 1 : 0.3 + 0.7 * look.social),
+      getAffection: () => this.bond.ratio(look.id),
       getCamera: this.getCamera,
       toys: this.toys,
       nature: look,
     });
     const one = { cat, brain, look, gate, started: false };
+    brain.resident = this.#lives(look);
+    if (this.bond.collars[look.id]) cat.setCollar(this.bond.collars[look.id]);
     brain.friendNear = (p) => this.#friendNear(one, p);
-    brain.crowded = (pos) => this.cats.some((c) => c !== one && c.cat.root.position.distanceTo(pos) < 0.45);
+    // その場所にほかの猫がいるか、もう向かっているか
+    brain.crowded = (pos) => this.cats.some((c) => c !== one && (c.cat.root.position.distanceTo(pos) < 0.45 || (c.brain.state === 'walk' && !c.brain.arrival?.perch && c.brain.goal?.pos.distanceTo(pos) < 0.4)));
     brain.toyTaken = (toy) => this.cats.some((c) => c !== one && c.brain.play?.active && c.brain.play.toy === toy && toy.kind !== 'wand');
-    brain.play.onCatch = () => this.onCatch?.();
+    brain.play.onCatch = () => this.onCatch?.(one);
     cat.root.visible = false;
     this.scene.add(cat.root);
     this.cats.push(one);
@@ -125,13 +147,14 @@ export class Herd {
     this.timer -= dt;
     if (this.timer > 0) return;
     this.timer = rand(...RETHINK);
-    this.want = drawCount();
+    this.want = this.#draw();
     const here = this.cats.filter((c) => !c.leaving);
     if (here.length < this.want && this.cats.length < 6) {
       this.invite();
       if (here.length + 1 < this.want) this.timer = rand(15, 50); // 続けて来る
     } else if (here.length > this.want) {
-      this.#sendHome(here[1 + Math.floor(Math.random() * (here.length - 1))]);
+      const guests = here.filter((c) => !this.#lives(c.look));
+      if (guests.length) this.#sendHome(guests[Math.floor(Math.random() * guests.length)]);
       if (here.length - 1 > this.want) this.timer = rand(15, 50);
     }
   }
@@ -148,7 +171,7 @@ export class Herd {
   #sendHome(one) {
     const b = one.brain;
     // 寝ている・関わっている最中なら、また今度
-    if (!one.started || b.visiting || ['sleep', 'social', 'play', 'eat', 'jump'].includes(b.state) || b.petting) return void (this.timer = rand(20, 40));
+    if (!one.started || b.visiting || ['sleep', 'heso', 'belly', 'social', 'play', 'eat', 'jump'].includes(b.state) || b.petting) return void (this.timer = rand(20, 40));
     one.leaving = true;
     const gone = () => this.#remove(one);
     if (one.look.body === 'kitten') b.leaveThrough(HOLE, gone);
@@ -204,7 +227,7 @@ function discs({ cat }) {
   const c = Math.cos(cat.root.rotation.y) * 0.12 * cat.size;
   return [[x + s, z + c], [x - s, z - c]];
 }
-const movable = ({ cat, brain }) => !brain.perch && !cat.jumping && !brain.visiting && !['sleep', 'lie', 'eat', 'meal', 'drink', 'scratch'].includes(brain.state);
+const movable = ({ cat, brain }) => !brain.perch && !cat.jumping && !brain.visiting && !['sleep', 'lie', 'heso', 'belly', 'knead', 'eat', 'meal', 'drink', 'scratch'].includes(brain.state);
 
 function drawCount() {
   let r = Math.random();

@@ -219,11 +219,16 @@ class Meet {
       else {
         // 遊びの誘い：身を低くして狙う
         a.cat.setPose('crouch');
-        this.#go('stalk', rand(1.2, 2.6));
+        this.wiggled = false;
+        this.#go('stalk', rand(1.8, 2.8));
       }
     } else if (this.phase === 'stalk') {
       this.#face(dt, a, b);
       this.#face(dt, b, a);
+      if (!this.wiggled && this.t > 0.9) {
+        this.wiggled = true;
+        a.cat.wiggle(this.wait - this.t); // お尻フリフリ
+      }
       if (this.t < this.wait) return;
       a.cat.setPose('alert');
       this.run = this.#escape();

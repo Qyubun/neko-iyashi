@@ -29,7 +29,7 @@ export function setupWandPlay({ canvas, camera, rig, toys, herd, bond, toast, se
   let lastGround = null;
   let lastMove = 0;
   let quick = 0; // なぞる速さ（0〜1）
-  const caught = { day: '', amount: 0 };
+  const caught = {}; // 猫ごとの { day, amount }
 
   btn.addEventListener('click', () => (active ? stop() : start()));
 
@@ -125,19 +125,20 @@ export function setupWandPlay({ canvas, camera, rig, toys, herd, bond, toast, se
   }
 
   // 房をつかまえた（catPlay.js から）
-  herd.onCatch = () => {
+  herd.onCatch = (one) => {
     const today = new Date().toDateString();
-    if (caught.day !== today) Object.assign(caught, { day: today, amount: 0 });
-    if (caught.amount >= CATCH_DAILY_MAX) return;
-    caught.amount += CATCH_GAIN;
-    onBond(bond.add(CATCH_GAIN));
+    const c = (caught[one.look.id] ??= { day: today, amount: 0 });
+    if (c.day !== today) Object.assign(c, { day: today, amount: 0 });
+    if (c.amount >= CATCH_DAILY_MAX) return;
+    c.amount += CATCH_GAIN;
+    onBond(one, bond.add(one.look.id, CATCH_GAIN));
   };
 
   // ほかのことをしている猫を、遊びに誘う
   function invite(chance) {
     for (const { brain } of herd.cats) {
       const a = brain.arrival;
-      const busy = ['play', 'jump', 'sleep', 'social', 'eat'].includes(brain.state) || brain.goingForTreat || a?.playWand || a?.called || brain.petting || brain.visiting;
+      const busy = ['play', 'jump', 'sleep', 'heso', 'social', 'eat'].includes(brain.state) || brain.goingForTreat || a?.playWand || a?.called || brain.petting || brain.visiting;
       if (!busy && Math.random() < chance * (0.5 + brain.mind.nature.playful)) brain.startWandPlay();
     }
   }

@@ -19,6 +19,8 @@
       <canvas id="noise"></canvas>
       <div id="scanlines"></div>
       <div id="vignette"></div>
+      <!-- 猫にレンズをなめられたときの、くもり -->
+      <div id="smear"></div>
     </div>
 
     <div id="connecting">カメラに接続中…</div>
@@ -27,8 +29,8 @@
     <div id="hud">
       <div id="rec"><span id="rec-dot">●</span> REC</div>
       <div id="clock">----/--/-- --:--:--</div>
-      <!-- なつき度（ハート5個。灰色の上に、なつき度ぶんだけピンクを重ねる） -->
-      <div id="bond" aria-label="なつき度"><span class="empty">♥♥♥♥♥</span><span id="bond-fill">♥♥♥♥♥</span></div>
+      <!-- 今の相手の猫と、そのなつき度（ハート5個。灰色の上に、なつき度ぶんだけピンクを重ねる）。押すと猫の一覧 -->
+      <button id="bond" type="button" aria-label="猫の一覧を開く"><span id="bond-name"></span><span class="hearts"><span class="empty">♥♥♥♥♥</span><span id="bond-fill" class="fill">♥♥♥♥♥</span></span></button>
       <div id="cam-label">CAM 01 ・ リビング</div>
       <div id="cat-where"></div>
       <div id="hint">猫をなぞってなでる</div>
@@ -59,10 +61,39 @@
         <button id="play-btn" type="button">遊ぶ</button>
       </div>
       <div class="row">
-        <button id="camera-btn" type="button">カメラ切替</button>
+        <button id="camera-btn" type="button">マップ</button>
+        <button id="photo-btn" type="button">撮影</button>
         <button id="filter-btn" type="button">フィルター</button>
       </div>
     </div>
+
+    <!-- マップ（カメラを選ぶ） -->
+    <div id="map-panel" class="panel" hidden>
+      <div class="sheet">
+        <div class="head"><span>カメラを選ぶ</span><button class="close" type="button" aria-label="閉じる">×</button></div>
+        <svg id="map" aria-label="部屋と庭の地図"></svg>
+        <div id="map-list"></div>
+      </div>
+    </div>
+
+    <!-- 猫の一覧（なつき度と首輪） -->
+    <div id="cats-panel" class="panel" hidden>
+      <div class="sheet">
+        <div class="head"><span>今いる猫</span><button class="close" type="button" aria-label="閉じる">×</button></div>
+        <div id="cats-list"></div>
+        <p class="note">首輪をつけた猫は、うちの子になって いつも家にいます。</p>
+      </div>
+    </div>
+
+    <!-- 撮った写真 -->
+    <div id="photo-card" hidden>
+      <img id="photo-img" alt="撮った写真" />
+      <div>
+        <button id="photo-save" type="button">保存</button>
+        <button id="photo-close" type="button">とじる</button>
+      </div>
+    </div>
+    <div id="flash"></div>
 
     <script type="module" src="/src/main.js"></script>
   </body>

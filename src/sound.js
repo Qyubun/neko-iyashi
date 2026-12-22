@@ -163,6 +163,21 @@ export class SoundSystem {
     this.#noiseBurst(t + 0.01, { freq: 180, q: 0.8, volume: 0.7, length: 0.12, type: 'lowpass' }, this.fx);
   }
 
+  // シャッターの「カシャッ」
+  shutter() {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    this.#noiseBurst(t, { freq: 3200, q: 0.8, volume: 0.35, length: 0.04 }, this.fx);
+    this.#noiseBurst(t + 0.07, { freq: 2100, q: 0.8, volume: 0.4, length: 0.06 }, this.fx);
+  }
+
+  // レンズをなめる「ぺろ、ぺろ」
+  lick(one) {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < 4; i++) this.#noiseBurst(t + i * 0.59, { freq: 1500, q: 0.7, volume: 0.16, length: 0.16 }, this.#voiceOf(one).gain);
+  }
+
   // 録音を1回流す
   #play(buffer, dest, volume, delay = 0, rate = 1) {
     const ctx = this.ctx;
@@ -259,6 +274,7 @@ export class SoundSystem {
     // ゴロゴロ：撫でられているとき。カメラの前でこちらを見ているときや、なめ合っているときも小さく
     let purr = 0;
     if (brain.petting) purr = 1;
+    else if (brain.state === 'knead' || brain.state === 'belly') purr = 0.6;
     else if (brain.state === 'camera') purr = 0.3 + 0.5 * cat.fondness;
     else if (brain.meet?.kind === 'groom') purr = 0.5;
     else if (cat.attention > 0 && cat.fondness > 0.6) purr = 0.35;
