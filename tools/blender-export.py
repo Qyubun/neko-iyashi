@@ -16,7 +16,8 @@ Eating Drinking EatDrink_start EatDrink_end CrouchIdle_start CrouchIdle_loop_1 C
 JumpStart_Up JumpAir_up JumpUp1_end_IP JumpUp2_end_IP JumpUp3_end_IP JumpStart_Down_IP JumpAir_low JumpLand JumpPlace_IP
 JumpAir_up_F JumpAir_high JumpAir_high_F JumpAir_low_F JumpAir_horiz JumpStart_F_IP JumpLand_F_IP JumpLand_Place JumpFw_IP JumpStart_place_IP
 Attack_Crouch_IP Attack_down Attack_F Attack_L Attack_R Attack_Series Crouch_L_IP Crouch_R_IP CrouchTurn_L_IP CrouchTurn_R_IP
-Run_L_IP Run_R_IP RunFast_F_IP RunFast_L_IP RunFast_R_IP JumpRun_IP""".split()
+Run_L_IP Run_R_IP RunFast_F_IP RunFast_L_IP RunFast_R_IP JumpRun_IP
+Combat_start Combat_loop Combat_end Co_attack_F Co_attack_L Co_attack_R Co_attack_Series Co_Hit_F Walk_B_IP Crouch_B_IP""".split()
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.fbx(filepath=fbx)
 arm = next(o for o in bpy.data.objects if o.type=='ARMATURE')

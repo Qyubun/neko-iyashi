@@ -23,17 +23,15 @@ const MEOWS = ['meow1', 'meow2', 'meow3', 'meow4', 'meow5', 'meow6']; // はっ�
 const isGarden = (z) => z < -2.07; // 部屋と庭の境目（窓の位置）
 
 export class SoundSystem {
-  constructor({ cat, brain, camera, getHour }) {
-    this.cat = cat;
-    this.brain = brain;
+  constructor({ herd, camera, getHour }) {
+    this.herd = herd;
+    this.voices = new Map(); // 猫ごとの声の通り道
     this.camera = camera;
     this.getHour = getHour;
     this.enabled = localStorage.getItem(STORAGE_KEY) === 'on';
     this.ctx = null; // 音を出す準備（はじめて音を出すときに作る）
     this.buffers = {};
-    this.crunchWait = 0;
     this.robinWait = 20;
-    this.purrLevel = 0;
 
     // 一度画面に触れたら、音を出せるようにする（前回オンにしていた人向け）
     const unlock = () => {
@@ -71,12 +69,8 @@ export class SoundSystem {
     this.master.gain.value = 0.9;
     this.master.connect(ctx.destination);
 
-    this.catGain = ctx.createGain();
-    this.catFilter = ctx.createBiquadFilter();
-    this.catFilter.type = 'lowpass';
-    this.catFilter.frequency.value = 18000;
-    this.catPan = ctx.createStereoPanner();
-    this.catGain.connect(this.catFilter).connect(this.catPan).connect(this.master);
+    this.fx = ctx.createGain(); // カメラをつつく音など
+    this.fx.connect(this.master);
 
     this.ambFilter = ctx.createBiquadFilter();
     this.ambFilter.type = 'lowpass';
@@ -97,41 +91,76 @@ export class SoundSystem {
         }
       }),
     );
-    this.purr = new LoopTrack(ctx, this.buffers.purr, this.catGain);
     this.birds = new LoopTrack(ctx, this.buffers.birds, this.ambFilter);
     this.crickets = new LoopTrack(ctx, this.buffers.crickets, this.ambFilter);
   }
 
   get ready() {
-    return !!this.ctx && this.ctx.state === 'running' && !!this.purr;
+    return !!this.ctx && this.ctx.state === 'running' && !!this.crickets;
+  }
+
+  // その猫の声の通り道（なければ作る）
+  #voiceOf(one) {
+    if (!this.voices.has(one)) {
+      const ctx = this.ctx;
+      const gain = ctx.createGain();
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 18000;
+      const pan = ctx.createStereoPanner();
+      gain.connect(filter).connect(pan).connect(this.master);
+      this.voices.set(one, { gain, filter, pan, purr: new LoopTrack(ctx, this.buffers.purr, gain), purrLevel: 0, crunchWait: 0 });
+    }
+    return this.voices.get(one);
   }
 
   // 猫が鳴く：'mew'（短い返事）か 'meow'（はっきり鳴く）。口も合わせて開ける
   // 音が出せないときも口は動かす（消音で見ている人にも鳴いたのがわかるように）
-  meow(kind = 'mew', delay = 0) {
+  meow(one, kind = 'mew', delay = 0) {
     const list = kind === 'mew' ? MEWS : MEOWS;
     const name = list[Math.floor(Math.random() * list.length)];
     const buf = this.buffers[name];
-    const dur = buf ? buf.duration : kind === 'mew' ? 0.6 : 1.4;
-    setTimeout(() => this.cat.say(dur), delay * 1000);
+    const rate = one.look.voice * (0.95 + Math.random() * 0.1);
+    const dur = buf ? buf.duration / rate : kind === 'mew' ? 0.6 : 1.4;
+    setTimeout(() => one.cat.say(dur), delay * 1000);
     if (!this.ready || !buf) return;
-    this.#play(buf, this.catGain, 0.85, delay, 0.95 + Math.random() * 0.1);
+    this.#play(buf, this.#voiceOf(one).gain, 0.85, delay, rate);
   }
 
-  // クリップが切り替わったとき（cat.onClip から呼ぶ）：動きに合わせて音を出す
-  onClip(name) {
+  // クリップが切り替わったとき（herd.onClip から呼ぶ）：動きに合わせて音を出す
+  onClip(one, name) {
     if (name === 'Idle_3') {
       // 「鳴く」動き：口が開く 0.6秒後と 2.5秒後に合わせて鳴く（モデルの口の動きを調べた値）
-      this.#voice('meow2', 0.6);
-      this.#voice(Math.random() < 0.5 ? 'meow7' : 'mew1', 2.5);
-    } else if (name === 'JumpUp1_end_IP' || name === 'JumpLand_F_IP') {
-      this.#thud(isGarden(this.cat.root.position.z) ? 0.5 : 1); // 庭の土の上は静か
+      this.#voice(one, 'meow2', 0.6);
+      this.#voice(one, Math.random() < 0.5 ? 'meow7' : 'mew1', 2.5);
+    } else if (/^JumpUp\d_end|^JumpLand/.test(name)) {
+      const soft = isGarden(one.cat.root.position.z) ? 0.5 : 1; // 庭の土の上は静か
+      if (this.ready) this.#thud(this.#voiceOf(one).gain, soft * (name === 'JumpLand_Place' ? 0.6 : 1) * one.cat.size);
     }
   }
 
-  #voice(name, delay) {
+  #voice(one, name, delay) {
     const buf = this.buffers[name];
-    if (this.ready && buf) this.#play(buf, this.catGain, 0.85, delay, 0.97 + Math.random() * 0.06);
+    if (this.ready && buf) this.#play(buf, this.#voiceOf(one).gain, 0.85, delay, one.look.voice * (0.97 + Math.random() * 0.06));
+  }
+
+  // 威嚇の「シャーッ」：息の音を、強く出してだんだん弱める
+  hiss(cat) {
+    const one = this.herd.cats.find((c) => c.cat === cat);
+    cat.say(1);
+    if (!this.ready || !one) return;
+    const t = this.ctx.currentTime + 0.5;
+    const out = this.#voiceOf(one).gain;
+    this.#noiseBurst(t, { freq: 4200, q: 0.6, volume: 0.35, length: 0.9 }, out);
+    this.#noiseBurst(t + 0.03, { freq: 7500, q: 0.8, volume: 0.2, length: 0.7 }, out);
+  }
+
+  // カメラをつつく「コツッ」
+  tap() {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    this.#noiseBurst(t, { freq: 900, q: 1.2, volume: 0.6, length: 0.06 }, this.fx);
+    this.#noiseBurst(t + 0.01, { freq: 180, q: 0.8, volume: 0.7, length: 0.12, type: 'lowpass' }, this.fx);
   }
 
   // 録音を1回流す
@@ -147,7 +176,7 @@ export class SoundSystem {
   }
 
   // 着地の「トッ」：低い音と、こもった雑音を短く
-  #thud(strength) {
+  #thud(out, strength) {
     if (!this.ready) return;
     const ctx = this.ctx;
     const t = ctx.currentTime + 0.05;
@@ -158,14 +187,14 @@ export class SoundSystem {
     og.gain.setValueAtTime(0.0001, t);
     og.gain.exponentialRampToValueAtTime(0.5 * strength, t + 0.008);
     og.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
-    osc.connect(og).connect(this.catGain);
+    osc.connect(og).connect(out);
     osc.start(t);
     osc.stop(t + 0.2);
-    this.#noiseBurst(t, { freq: 350, q: 0.7, volume: 0.25 * strength, length: 0.09, type: 'lowpass' });
+    this.#noiseBurst(t, { freq: 350, q: 0.7, volume: 0.25 * strength, length: 0.09, type: 'lowpass' }, out);
   }
 
   // カリカリを噛む「カリッ」：高めの雑音をごく短く
-  #crunch() {
+  #crunch(out) {
     const t = this.ctx.currentTime;
     const n = 1 + Math.floor(Math.random() * 3); // 1回で1〜3つ割れる
     for (let i = 0; i < n; i++) {
@@ -174,11 +203,11 @@ export class SoundSystem {
         q: 1.4,
         volume: 0.18 + Math.random() * 0.12,
         length: 0.03 + Math.random() * 0.04,
-      });
+      }, out);
     }
   }
 
-  #noiseBurst(t, { freq, q, volume, length, type = 'bandpass' }) {
+  #noiseBurst(t, { freq, q, volume, length, type = 'bandpass' }, out) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
@@ -190,7 +219,7 @@ export class SoundSystem {
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(volume, t + 0.003);
     g.gain.exponentialRampToValueAtTime(0.0001, t + length);
-    src.connect(f).connect(g).connect(this.catGain);
+    src.connect(f).connect(g).connect(out);
     src.start(t, Math.random() * 1.5);
     src.stop(t + length + 0.02);
   }
@@ -211,6 +240,43 @@ export class SoundSystem {
     return g;
   }
 
+  // 1匹ぶんの声：距離・場所・左右と、ゴロゴロ・カリカリ
+  #updateVoice(one, dt, now, cam, camInGarden) {
+    const { cat, brain } = one;
+    const v = this.#voiceOf(one);
+    const p = cat.bones.head.getWorldPosition(new THREE.Vector3());
+    const dist = p.distanceTo(cam);
+    const sameZone = isGarden(cat.root.position.z) === camInGarden;
+    // 近いほど大きく（0.7mでいちばん大きい）。別の場所にいたら窓越しにこもって小さく
+    let level = THREE.MathUtils.clamp(1.3 / Math.max(dist, 0.7), 0.08, 1.4);
+    if (!sameZone) level *= 0.45;
+    v.gain.gain.setTargetAtTime(level, now, 0.1);
+    v.filter.frequency.setTargetAtTime(sameZone ? 18000 : 1100, now, 0.2);
+    // 画面の右にいれば右から聞こえる（カメラの後ろ側なら真ん中）
+    p.project(this.camera);
+    v.pan.pan.setTargetAtTime(p.z < 1 ? THREE.MathUtils.clamp(p.x * 0.7, -0.8, 0.8) : 0, now, 0.1);
+
+    // ゴロゴロ：撫でられているとき。カメラの前でこちらを見ているときや、なめ合っているときも小さく
+    let purr = 0;
+    if (brain.petting) purr = 1;
+    else if (brain.state === 'camera') purr = 0.3 + 0.5 * cat.fondness;
+    else if (brain.meet?.kind === 'groom') purr = 0.5;
+    else if (cat.attention > 0 && cat.fondness > 0.6) purr = 0.35;
+    else if (brain.state === 'eat') purr = 0.2;
+    v.purrLevel += (purr - v.purrLevel) * Math.min(1, dt * (purr > v.purrLevel ? 1.2 : 0.7));
+    v.purr.setLevel(v.purrLevel * 0.9);
+    v.purr.tick();
+
+    // カリカリ：食べる動きのあいだ、ときどき噛む（ひと休みもはさむ）
+    if (cat.actName === 'Eating') {
+      v.crunchWait -= dt;
+      if (v.crunchWait <= 0) {
+        this.#crunch(v.gain);
+        v.crunchWait = Math.random() < 0.15 ? 0.8 + Math.random() * 0.6 : 0.16 + Math.random() * 0.25;
+      }
+    }
+  }
+
   // ===== 毎フレーム =====
   update(dt) {
     if (!this.ready) return;
@@ -219,40 +285,14 @@ export class SoundSystem {
     const cam = this.camera.position;
     const camInGarden = isGarden(cam.z);
 
-    // --- 猫の声：距離・場所・左右 ---
-    const head = this.cat.bones?.head;
-    if (head) {
-      const p = head.getWorldPosition(new THREE.Vector3());
-      const dist = p.distanceTo(cam);
-      const sameZone = isGarden(this.cat.root.position.z) === camInGarden;
-      // 近いほど大きく（0.7mでいちばん大きい）。別の場所にいたら窓越しにこもって小さく
-      let level = THREE.MathUtils.clamp(1.3 / Math.max(dist, 0.7), 0.08, 1.4);
-      if (!sameZone) level *= 0.45;
-      this.catGain.gain.setTargetAtTime(level, now, 0.1);
-      this.catFilter.frequency.setTargetAtTime(sameZone ? 18000 : 1100, now, 0.2);
-      // 画面の右にいれば右から聞こえる（カメラの後ろ側なら真ん中）
-      const v = p.clone().project(this.camera);
-      const pan = v.z < 1 ? THREE.MathUtils.clamp(v.x * 0.7, -0.8, 0.8) : 0;
-      this.catPan.pan.setTargetAtTime(pan, now, 0.1);
+    // いなくなった猫の声を片づける
+    for (const [one, v] of this.voices) {
+      if (this.herd.cats.includes(one)) continue;
+      v.purr.setLevel(0);
+      v.gain.disconnect();
+      this.voices.delete(one);
     }
-
-    // --- ゴロゴロ：撫でられているとき。カメラの前に来てこちらを見ているときも、なついていれば小さく ---
-    let purr = 0;
-    if (this.brain.petting) purr = 1;
-    else if (this.cat.attention > 0 && this.cat.fondness > 0.6) purr = 0.35;
-    else if (this.brain.state === 'eat') purr = 0.2;
-    this.purrLevel += (purr - this.purrLevel) * Math.min(1, dt * (purr > this.purrLevel ? 1.2 : 0.7));
-    this.purr.setLevel(this.purrLevel * 0.9);
-    this.purr.tick();
-
-    // --- カリカリ：食べる動きのあいだ、ときどき噛む（ひと休みもはさむ） ---
-    if (this.cat.actName === 'Eating') {
-      this.crunchWait -= dt;
-      if (this.crunchWait <= 0) {
-        this.#crunch();
-        this.crunchWait = Math.random() < 0.15 ? 0.8 + Math.random() * 0.6 : 0.16 + Math.random() * 0.25;
-      }
-    }
+    for (const one of this.herd.cats) if (one.started) this.#updateVoice(one, dt, now, cam, camInGarden);
 
     // --- まわりの音：時刻で昼の鳥と夜の虫を入れ替える ---
     const h = this.getHour();

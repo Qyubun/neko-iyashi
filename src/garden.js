@@ -22,7 +22,7 @@ export function createGarden() {
     return m;
   };
   // 丸い障害物（木や植え込み）を、猫が避ける四角として登録する
-  const blockCircle = (x, z, r) => obstacles.push({ minX: x - r, maxX: x + r, minZ: z - r, maxZ: z + r });
+  const blockCircle = (x, z, r, h = r * 1.5) => obstacles.push({ minX: x - r, maxX: x + r, minZ: z - r, maxZ: z + r, h });
 
   // ---- 地面 ----
   const lawnW = FENCE_X * 2;
@@ -86,6 +86,16 @@ export function createGarden() {
   addFence(lawnW, [0, fenceH / 2, FENCE_Z], 0, 18);
   addFence(lawnD, [-FENCE_X, fenceH / 2, (HOUSE_Z + FENCE_Z) / 2], Math.PI / 2, 10);
   addFence(lawnD, [FENCE_X, fenceH / 2, (HOUSE_Z + FENCE_Z) / 2], Math.PI / 2, 10);
+  // 塀の下の抜け穴（子猫などがくぐって入ってくる。位置は herd.js の HOLE と合わせる）
+  {
+    const shape = new THREE.Shape();
+    shape.moveTo(-0.15, 0);
+    shape.lineTo(-0.13, 0.2);
+    shape.quadraticCurveTo(0, 0.36, 0.14, 0.19);
+    shape.lineTo(0.15, 0);
+    const hole = mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: '#17130f', side: THREE.DoubleSide }), [-FENCE_X + 0.006, 0, -5.4], { cast: false, receive: false });
+    hole.rotation.y = Math.PI / 2;
+  }
   // 柱
   const postMat = new THREE.MeshStandardMaterial({ color: '#6b4c33', roughness: 0.9 });
   for (let x = -FENCE_X; x <= FENCE_X + 0.01; x += 1.5) mesh(new THREE.BoxGeometry(0.08, fenceH + 0.1, 0.08), postMat, [x, (fenceH + 0.1) / 2, FENCE_Z + 0.05]);
@@ -103,7 +113,7 @@ export function createGarden() {
     [-0.2, 1.9, 0.4, 0.5],
     [0.3, 2.5, 0.45, 0.45],
   ].forEach(([x, y, z, r]) => mesh(bumpySphere(r, 7), leafMat, [tree.x + x, y, tree.z + z]));
-  blockCircle(tree.x, tree.z, 0.3);
+  blockCircle(tree.x, tree.z, 0.2, 2);
 
   // ---- 植え込み ----
   const shrubMat = new THREE.MeshStandardMaterial({ color: '#6a9550', map: leafTexture(), roughness: 0.95 });
@@ -135,7 +145,7 @@ export function createGarden() {
     mesh(new THREE.CylinderGeometry(0.005, 0.006, h, 4), stemMat, [x, 0.17 + h / 2, z], { cast: false });
     mesh(new THREE.SphereGeometry(0.03 + rnd() * 0.015, 8, 6), petalColors[i % petalColors.length], [x, 0.17 + h, z]);
   }
-  obstacles.push({ minX: bed.x - bed.w / 2 - 0.1, maxX: bed.x + bed.w / 2 + 0.1, minZ: bed.z - bed.d / 2 - 0.1, maxZ: bed.z + bed.d / 2 + 0.1 });
+  obstacles.push({ minX: bed.x - bed.w / 2 - 0.1, maxX: bed.x + bed.w / 2 + 0.1, minZ: bed.z - bed.d / 2 - 0.1, maxZ: bed.z + bed.d / 2 + 0.1, h: 0.4 });
 
   // ---- 植木鉢（デッキの端） ----
   const potMat = new THREE.MeshStandardMaterial({ color: '#b56a45', roughness: 0.85 });
@@ -160,6 +170,8 @@ export function createGarden() {
   return {
     group,
     obstacles,
+    // 床の高さ（デッキの上は少し高い）
+    groundY: (x, z) => (x > deck.x0 && x < deck.x1 && z < deck.z0 && z > deck.z1 ? 0.025 : 0),
     // 猫が庭で歩ける範囲
     bounds: { minX: -FENCE_X + 0.35, maxX: FENCE_X - 0.35, minZ: FENCE_Z + 0.4, maxZ: HOUSE_Z - 0.3 },
     // 猫が飛び乗れる場所：塀の上（書き方は furniture.js の説明を参照）
@@ -168,8 +180,13 @@ export function createGarden() {
       {
         // 縁側：踏み石の前から飛び乗り、板の上でひなたぼっこ
         id: 'engawa', zone: 'garden', base: new THREE.Vector3(-1.4, 0, HOUSE_Z - 1.45), top: new THREE.Vector3(-1.5, ENGAWA.h, HOUSE_Z - 0.45),
-        face: Math.PI, faceTop: -Math.PI / 2 - 0.3, clear: 0.1,
+        face: 0, faceTop: -Math.PI / 2 - 0.3, clear: 0.1,
         actions: { sleep: 4, sit: 2, groom: 2 }, down: new THREE.Vector3(-1.35, 0, HOUSE_Z - 1.5),
+      },
+      {
+        id: 'engawa2', name: '縁側', zone: 'garden', base: new THREE.Vector3(-2.7, 0, HOUSE_Z - 1.4), top: new THREE.Vector3(-2.6, ENGAWA.h, HOUSE_Z - 0.45),
+        face: 0, faceTop: Math.PI / 2 + 0.6, clear: 0.1, buddy: 'engawa',
+        actions: { sleep: 3, sit: 3, lie: 2 }, down: new THREE.Vector3(-2.65, 0, HOUSE_Z - 1.45),
       },
       {
         id: 'fenceBack', zone: 'garden', base: new THREE.Vector3(-1.0, 0, -6.95), top: new THREE.Vector3(-1.0, fenceH, -7.5),

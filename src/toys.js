@@ -216,8 +216,7 @@ class SlidingToy {
 }
 
 // ===================== ねこじゃらし =====================
-const STICK = 0.42; // 棒の長さ（床に置いてあるとき）
-const MAX_HELD = 6; // 手に持っているときの棒の長さの上限（遠いカメラでも手元まで届くように）
+const STICK = 0.5; // 棒の長さ（いつも同じ。持っているときも伸びない）
 const ROPE = 0.3; // 糸の長さ
 const NODES = 12; // 糸を何個の点で表すか
 const SEG = ROPE / (NODES - 1);
@@ -265,6 +264,9 @@ class Wand {
     this.tip = new THREE.Vector3(); // 棒の先（糸のつけ根）
     this.hand = new THREE.Vector3(); // 持っているときの持ち手の位置
     this.target = null; // 持っているとき、棒の先を動かしたい場所
+    this.sway = 0; // 指を離しているときに、ひとりでにゆらゆら動かす強さ（0〜1）
+    this.time = 0;
+    this.holder = null; // 房をつかんでいる前足の位置を返す関数
     this.#placeOnFloor();
 
     // 糸の点（今の位置と1つ前の位置。差が速さになる）
@@ -285,7 +287,6 @@ class Wand {
     this.tip.copy(this.base).addScaledVector(dir, STICK);
     this.stick.position.copy(this.base);
     this.stick.rotation.set(0, this.baseRot, 0);
-    this.stick.scale.set(1, 1, 1);
   }
 
   // 手に持つ(true)／床に置く(false)
@@ -293,6 +294,7 @@ class Wand {
     this.held = on;
     if (on) {
       this.target = this.tip.clone().setY(0.3);
+      this.hand.copy(this.base);
     } else {
       // 今の房の近くに、棒を寝かせて置く
       const p = this.pos;
@@ -309,9 +311,11 @@ class Wand {
   }
 
   // 持っているとき：棒の先をここへ動かす（床の点 ground と、持ち上げる高さ lift）
-  // camera … 見ているカメラ（持ち手を画面の右下＝見ている人の手元に置く）
-  aim(ground, lift, camera) {
+  // camera … 見ているカメラ（棒の持ち手を、見ている人の側に向ける）
+  // sway … ひとりでにゆらす強さ
+  aim(ground, lift, camera, sway = 0) {
     this.target = ground.clone().setY(lift);
+    this.sway = sway;
     this.camera = camera;
   }
 
@@ -334,32 +338,46 @@ class Wand {
   // 前足で押さえる：房がしばらく動かない（持っているときは、引っぱれば抜ける）
   pin(seconds = 0.6) {
     this.pinned = seconds;
+    this.holder = null;
     this.pinPos = this.pos.clone().setY(0.012);
   }
 
+  // 空中でつかまえた：前足についてくる。引っぱられて糸が伸びきると、するっと抜ける
+  grab(seconds, holder) {
+    this.pinned = seconds;
+    this.holder = holder;
+    this.pinPos = holder();
+  }
+
   update(dt, obstacles) {
+    this.time += dt;
     this.pinned = Math.max(0, this.pinned - dt);
+    if (this.pinned > 0 && this.holder) this.pinPos.copy(this.holder());
+    if (this.pinned <= 0) this.holder = null;
 
     // 1. 棒を動かす
     if (this.held && this.target) {
       // 棒の先は、指の位置へなめらかについていく（急に飛ばないように）
-      this.tip.lerp(this.target, Math.min(1, dt * 14));
-      // 持ち手は、カメラのすぐ前の右下（見ている人が手を伸ばして振っているように見せる）
-      const cam = this.camera;
-      if (cam) {
-        const q = cam.getWorldQuaternion(new THREE.Quaternion());
-        const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
-        const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
-        const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
-        this.hand.copy(cam.position).addScaledVector(fwd, 0.35).addScaledVector(right, 0.22).addScaledVector(up, -0.2);
+      const goal = this.target.clone();
+      if (this.sway > 0) {
+        // いくつかの揺れを重ね、ときどき大きくゆれる（生き物のように見えて、猫の気を引く）
+        const t = this.time;
+        const burst = 0.5 + 0.5 * Math.sin(t * 0.7) * Math.sin(t * 0.31 + 1);
+        goal.x += (Math.sin(t * 2.1) * 0.1 + Math.sin(t * 5.3) * 0.05) * (0.4 + burst) * this.sway;
+        goal.z += (Math.cos(t * 1.7) * 0.09 + Math.sin(t * 4.1) * 0.04) * (0.4 + burst) * this.sway;
+        goal.y += (Math.sin(t * 1.15) * 0.12 + Math.sin(t * 3.4) * 0.03) * this.sway;
       }
-      // 遠すぎるときは、房の方から一定の長さまでにする
-      const along = new THREE.Vector3().subVectors(this.hand, this.tip);
-      const len = Math.min(along.length(), MAX_HELD);
-      this.hand.copy(this.tip).addScaledVector(along.normalize(), len);
+      this.tip.lerp(goal, Math.min(1, dt * 14));
+      // 棒の長さはいつも同じ。持ち手の側を、見ている人の方へ少し持ち上げて宙に浮かべる
+      const along = new THREE.Vector3(0, 0, 1);
+      if (this.camera) along.subVectors(this.camera.position, this.tip).setY(0);
+      if (along.lengthSq() < 1e-4) along.set(0, 0, 1);
+      along.normalize().multiplyScalar(0.8).setY(0.6);
+      this.hand.lerp(this.tip.clone().addScaledVector(along.normalize(), STICK), Math.min(1, dt * 10));
+      const dir = this.hand.clone().sub(this.tip).normalize();
+      this.hand.copy(this.tip).addScaledVector(dir, STICK);
       this.stick.position.copy(this.hand);
       this.stick.lookAt(this.tip);
-      this.stick.scale.set(1, 1, len / STICK);
     } else {
       // 床に置いてある：叩かれたぶんだけすべる
       const v = Math.hypot(this.baseVel.x, this.baseVel.z);

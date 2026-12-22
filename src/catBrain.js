@@ -1,74 +1,30 @@
-// 猫の「気分」を決めるファイル（行動の切り替え＝状態マシン）
+// 猫が「何をするか」「どこへ行くか」を決めるファイル
 //
-// 猫はいつも次のどれか1つの状態にいる
-//   idle(待機) / walk(歩く) / sit(座る) / sleep(寝る) / groom(毛づくろい) / sniff(においを嗅ぐ)
-// 状態ごとに「続く時間」があり、時間が来たら確率表から次の状態を選ぶ
-// 歩くときは、部屋の中と庭のどちらへ行くかも決める（開いた窓を通って出入りする）
-// ときどき箱・家具・塀の上などへジャンプで乗り（perches）、上でくつろいでから飛び降りる
+// 流れ：
+//   #choose … 欲求・時間・性格・最近の記憶（catMind.js）から、次の行動と場所を選ぶ
+//   #travel … そこまでの道を探して歩く（navigate.js）。高い所へはジャンプで乗る
+//   #act    … 着いた場所で、選んだ行動をする
 // 呼ばれたら（気分となつき度しだいで）カメラの前へ来る。おやつを置くと食べに来る
-// 撫でられているあいだはその場にとどまるが、長く撫でられすぎると満足して離れていく
-// ときどき床のおもちゃで遊ぶ（遊び方は catPlay.js）。「遊ぶ」ボタンのねこじゃらしにも反応する
-// 見た目の動かし方は cat.js に任せ、ここでは「何をするか」「どこへ行くか」だけを決める
+// おもちゃ遊びは catPlay.js、猫どうしの関わりは social.js が受け持つ
+// 見た目の動かし方は cat.js に任せる
 
 import * as THREE from 'three';
 import { CatPlay } from './catPlay.js';
+import { Mind, activity, isNight, isDaytime, pick, rand } from './catMind.js';
 
-// 各状態の長さ（秒）：[最短, 最長]
+// 各行動の長さ（秒）：[最短, 最長]
 const DURATION = {
-  idle: [3, 7],
-  sit: [6, 14],
-  sleep: [20, 45],
-  groom: [6, 12],
-  sniff: [4, 9],
-  eat: [9, 12],
-  scratch: [5, 9],
-  drink: [6, 10],
+  idle: [3, 8], sit: [8, 24], lie: [18, 45], sleep: [60, 150], groom: [7, 15], lick: [8, 18], sniff: [4, 9], rub: [3, 5],
+  eat: [9, 12], meal: [8, 14], scratch: [5, 9], drink: [6, 10], hiss: [2, 4],
 };
-
-// 次の行動の確率（重み）。数字が大きいほど選ばれやすい
-const NEXT = {
-  idle: { walk: 5, sit: 2, groom: 2, sleep: 1, sniff: 1, play: 2.6 },
-  walk: { idle: 3, sit: 4, groom: 1, sleep: 2, sniff: 2, play: 2.2 },
-  sit: { idle: 2, walk: 3, groom: 3, sleep: 2, play: 0.9 },
-  sleep: { idle: 3, groom: 2, walk: 1 },
-  groom: { idle: 2, sit: 2, walk: 2, sleep: 2 },
-  sniff: { walk: 4, idle: 2, sit: 1 },
-  eat: { groom: 4, sit: 2, idle: 2 }, // 食べたあとは毛づくろいすることが多い
-  scratch: { idle: 2, walk: 3, groom: 1 },
-  drink: { groom: 3, sit: 2, walk: 2 },
-  play: { groom: 3, sit: 2, idle: 2, walk: 1, sleep: 1 }, // 遊んだあとは毛づくろいして落ち着く
+const POSE = {
+  idle: 'stand', walk: 'stand', sit: 'sit', lie: 'lie', sleep: 'sleep', groom: 'groom', lick: 'lick', sniff: 'sniff', rub: 'rub',
+  eat: 'eat', meal: 'eat', scratch: 'scratch', drink: 'drink', play: 'alert', hiss: 'hiss', camera: 'alert',
 };
-
-const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ', jump: 'ジャンプ', eat: 'おやつ', scratch: '爪とぎ', drink: '水を飲む', play: '遊ぶ' };
-const PERCH_CHANCE = { inside: 0.45, garden: 0.3 }; // 歩いて行く先を「飛び乗れる場所」にする確率（部屋は家具が多いので高め）
-const POSE = { idle: 'stand', walk: 'stand', sit: 'sit', sleep: 'sleep', groom: 'groom', sniff: 'sniff', eat: 'eat', scratch: 'scratch', drink: 'drink', play: 'alert' };
-
-const WALK_SPEED = 0.32; // 歩く速さ（m/秒）
-// 向きを変える速さの上限（ラジアン/秒）。歩きながらは弧を描いて、止まっているときはその場で回る
-const TURN_WALKING = 1.9;
-const TURN_IN_PLACE = 2.1;
-
-const isNight = (h) => h >= 21 || h < 5;
-const isDaytime = (h) => h >= 8 && h < 16;
-
-// 時間帯と場所ごとの「やりたさ」の倍率
-// 猫は明け方と夕方に活発になり、昼と夜はよく寝る。夜の庭からは家に帰りたがる
-function timeMultiplier(hour, zone) {
-  let m = {};
-  if (hour >= 23 || hour < 5) m = { sleep: 4, walk: 0.4, idle: 0.6, groom: 0.7, sit: 0.8, play: 0.3 }; // 深夜
-  else if (hour < 8) m = { walk: 2, sleep: 0.5, idle: 1.2, play: 2.5 }; // 明け方：運動会
-  else if (hour >= 11 && hour < 15) m = { sleep: 2.2, sit: 1.3, walk: 0.7, play: 0.6 }; // 昼：昼寝・日向ぼっこ
-  else if (hour >= 17 && hour < 20) m = { walk: 1.8, sleep: 0.6, groom: 1.3, play: 2 }; // 夕方：活発
-  if (zone === 'inside') m.sniff = (m.sniff ?? 1) * 0.2; // 部屋の中ではあまり嗅がない
-  if (zone === 'garden') {
-    m.play = 0; // おもちゃは部屋にしかない
-    m.sniff = (m.sniff ?? 1) * 2.5;
-    if (isNight(hour)) Object.assign(m, { walk: 3, sleep: 0.2 }); // 夜の庭は落ち着かない
-  }
-  return m;
-}
-
-// ラベル表示用の名前
+const LABEL = {
+  idle: '待機', walk: '歩く', sit: '座る', lie: 'くつろぐ', sleep: '寝る', groom: '毛づくろい', lick: '毛づくろい', sniff: 'においを嗅ぐ', rub: 'すりすり',
+  jump: 'ジャンプ', eat: 'おやつ', meal: 'ごはん', scratch: '爪とぎ', drink: '水を飲む', play: '遊ぶ', zoom: '運動会', camera: 'カメラをのぞく', social: 'ほかの猫と', hiss: '威嚇',
+};
 const PERCH_NAME = {
   box: '箱', sofa: 'ソファ', sofaBack: 'ソファの背', table: 'テーブル', bed: 'ベッド', cushion: 'クッション', basket: 'かご',
   catSofa: '猫用ソファ', catBed: '猫用ベッド', engawa: '縁側', fenceBack: '塀', fenceRight: '塀',
@@ -76,136 +32,357 @@ const PERCH_NAME = {
   house1: '猫ハウス', house2: '猫ハウス', house3: '猫ハウス', carrier: 'キャリーの中',
 };
 
-function pickWeighted(table, mult = {}) {
-  const entries = Object.entries(table).map(([name, w]) => [name, w * (mult[name] ?? 1)]);
-  let r = Math.random() * entries.reduce((s, [, w]) => s + w, 0);
-  for (const [name, w] of entries) {
-    r -= w;
-    if (r <= 0) return name;
-  }
-  return entries[0][0];
-}
+const WALK_SPEED = 0.34; // 歩く速さ（m/秒）
+const GRAVITY = 9.8;
+const DOOR_Z = -2.07; // 部屋と庭の境目
 
 export class CatBrain {
-  // world：部屋と庭の歩ける範囲・障害物・窓の通り道
-  // getHour：今の時刻(0〜24)を返す関数
-  // getAffection：なつき度(0〜1)を返す関数
-  // getCallSpot：今見ているカメラの前の場所 { zone, pos, face } を返す関数
-  // toys：床のおもちゃ（toys.js）
-  constructor(cat, world, getHour = () => 12, { getAffection = () => 0.2, getCallSpot = null, toys = null } = {}) {
+  // world：部屋と庭の歩ける範囲・障害物・窓の通り道・道さがし(nav)
+  // getHour：今の時刻(0〜24)  getAffection：なつき度(0〜1)
+  // getCamera：今見ているカメラ { zone, pos, face, near, perch } を返す関数（cameras.js の rig.spot）
+  // toys：床のおもちゃ  nature：性格（catLooks.js）
+  constructor(cat, world, getHour = () => 12, { getAffection = () => 0.2, getCamera = null, toys = null, nature = {} } = {}) {
     this.cat = cat;
     this.world = world;
     this.getHour = getHour;
     this.getAffection = getAffection;
-    this.getCallSpot = getCallSpot;
-    this.onEvent = null; // 'arrived'（呼ばれて来た）'ate'（食べ終えた）'enough'（撫でられて満足した）を知らせる先
+    this.getCamera = getCamera;
+    this.mind = new Mind(nature);
+    this.onEvent = null; // 'arrived' 'ate' 'enough' 'poke' を知らせる先
+    this.onChange = null; // 状態が変わったときに知らせる先（画面表示用）
     this.petting = false; // 撫でられている最中か
     this.petTime = 0; // 続けて撫でられた時間（秒）。長すぎると満足して離れる
     this.goingForTreat = false; // おやつへ向かっている／食べている
     this.pending = null; // ジャンプ中に頼まれたこと（着地してから行う）
     this.afterDown = null; // 高い所から降りたあとに行うこと
     this.state = 'idle';
-    this.timer = 3;
+    this.timer = 1;
     this.path = []; // これから通る点の列（最後が目的地）
-    this.arrival = null; // 目的地に着いたら { face: 向き, action: 次の行動, extra: 延長秒 }
+    this.arrival = null; // 目的地に着いたらすること
     this.speed = 0;
-    this.turnRate = 0; // 今の回る速さ（ラジアン/秒、プラスで左回り）。体のしなりにも使う
-    this.onChange = null; // 状態が変わったときに知らせる先（画面表示用）
+    this.turnRate = 0; // 今の回る速さ（ラジアン/秒、プラスで左回り）
+    this.turnErr = 0; // 向きたい方向まであと何ラジアンか
+    this.fallSpeed = 0;
+    this.gait = WALK_SPEED; // 今の移動の速さ
     this.perch = null; // 今乗っている場所（床や地面にいるときは null）
-    this.jumpPlan = null; // これから飛ぶジャンプ
-    this.play = toys ? new CatPlay(this, toys) : null; // おもちゃ遊び
-    this.watch = null; // 目で追っているもの（遊んでいるときのおもちゃ）
+    this.reserved = null; // これから乗る場所（ほかの猫が来ないように取っておく）
+    this.jumpPlan = null;
+    this.stay = 0; // 高い所で続けてした行動の数
+    this.visiting = false; // 塀の外から来る／帰る途中（ほかのことに気を取られない）
+    this.stuck = 0;
+    this.play = toys ? new CatPlay(this, toys) : null;
+    this.watch = null; // 目で追っているもの
+    this.meet = null; // 猫どうしの関わり（social.js が使う）
+    this.friendNear = () => null; // その場所の近くで寝ている仲よしの猫（herd.js が入れる）
   }
 
-  // 今いる場所：'inside'（部屋） か 'garden'（庭）
   get zone() {
-    return this.cat.root.position.z < -2.07 ? 'garden' : 'inside';
+    return this.cat.root.position.z < DOOR_Z ? 'garden' : 'inside';
   }
 
   get label() {
-    const on = this.perch ? `${PERCH_NAME[this.perch.id] ?? ''}の上・` : '';
-    const what = this.state === 'play' && this.play?.active ? this.play.label : LABEL[this.state];
-    return `${this.zone === 'garden' ? '庭' : '部屋'}・${on}${what}${this.petting ? '・なでられ中' : ''}`;
+    const name = this.perch && (this.perch.name ?? PERCH_NAME[this.perch.id] ?? '');
+    const on = this.perch ? `${name}${name.endsWith('中') ? '' : 'の上'}・` : '';
+    const what = this.state === 'play' && this.play?.active ? this.play.label : this.state === 'social' ? this.meet?.label ?? LABEL.social : LABEL[this.state];
+    return `${this.zone === 'garden' ? '庭' : '部屋'}・${on}${what}${this.petting ? '・なでられ中' : ''}（${this.mind.mood}）`;
   }
 
-  // 今の時刻での眠たさ（0〜1）。アプリを開いたとき寝ているかどうかに使う
-  sleepiness() {
-    const h = this.getHour();
-    if (h >= 23 || h < 5) return 0.85;
-    if (h >= 11 && h < 15) return 0.5;
-    return 0.2;
-  }
-
-  #pickNext(from) {
-    return pickWeighted(NEXT[from], timeMultiplier(this.getHour(), this.zone));
-  }
-
-  // 次の状態へ移る
-  enter(state) {
-    this.#stopPlay();
-    // 遊ぶ：部屋の床にいて、遊べるおもちゃがあるときだけ（なければ、ぼんやりする）
-    if (state === 'play') {
-      if (!this.perch && this.zone === 'inside' && this.play?.start()) {
-        this.state = 'play';
-        this.petting = false;
-        this.onChange?.('play');
-        return;
-      }
-      state = 'idle';
-    }
-    // 部屋の床で眠くなったら、たいていはお気に入りの寝床（ベッド・かご・猫ハウスなど）へ行って寝る
-    if (state === 'sleep' && !this.perch && this.zone === 'inside' && Math.random() < 0.75) {
-      const beds = this.#groundPerches('inside').filter((p) => (p.actions.sleep ?? 0) >= 3);
-      if (beds.length) {
-        const bed = beds[Math.floor(Math.random() * beds.length)];
-        this.state = 'walk';
-        this.petting = false;
-        this.arrival = { face: bed.face, perch: bed, then: 'sleep' };
-        this.#buildPath('inside', bed.base.clone());
-        this.cat.setPose('stand');
-        this.onChange?.('walk');
-        return;
-      }
-    }
+  #set(state) {
     this.state = state;
-    this.petting = false; // 姿勢が変わるときは撫でられるのも終わり（cat.setPose が後始末をする）
-    if (state === 'walk') {
-      this.#planTrip();
-    } else {
-      const [a, b] = DURATION[state];
-      this.timer = a + Math.random() * (b - a);
-      if (state === 'sleep') this.timer *= 1 + this.sleepiness() * 2; // 夜はぐっすり長く寝る
-    }
-    this.cat.setPose(POSE[state]);
+    this.petting = false; // 行動が変わるときは撫でられるのも終わり（cat.setPose が後始末をする）
     this.onChange?.(state);
   }
 
-  // アプリを開いたときに、もう寝床で寝ているところから始める
-  startAsleep() {
-    const beds = this.#groundPerches('inside').filter((p) => (p.actions.sleep ?? 0) >= 3);
-    if (beds.length && Math.random() < 0.8) {
-      const bed = beds[Math.floor(Math.random() * beds.length)];
-      this.cat.root.position.copy(bed.top);
-      this.cat.root.rotation.y = bed.faceTop ?? bed.face;
-      this.perch = bed;
-    }
-    this.enter('sleep');
+  // ===================== 次にすることを選ぶ =====================
+
+  // その場でその行動を始める
+  enter(action, extra = 0) {
+    if (!DURATION[action]) action = 'idle';
+    this.#stopPlay();
+    const [a, b] = DURATION[action];
+    this.timer = Math.max(1, rand(a, b) + extra);
+    if (action === 'sleep') this.timer *= 0.7 + this.mind.need.sleepy + (1 - activity(this.getHour())); // 静かな時間帯はぐっすり
+    this.mind.remember(action);
+    this.#set(action);
+    this.cat.setPose(POSE[action]);
   }
 
-  // ===== 触れ合い =====
+  // 次の行動を選んで始める
+  #choose() {
+    const mind = this.mind;
+    // 続けてしたくなっていることがあれば、それをする
+    const follow = mind.followUp;
+    mind.followUp = null;
+    if (follow && (!this.perch || ['groom', 'lick', 'sleep', 'lie', 'sit'].includes(follow))) {
+      if (follow === 'sleep' && !this.perch) return this.#goSleep();
+      if (follow === 'scratch') return this.#goSpot('爪とぎ');
+      return this.enter(follow);
+    }
+    const c = pick(this.perch ? this.#perchOptions() : this.#floorOptions());
+    if (c.keys) mind.remember(...c.keys);
+    c.run();
+  }
+
+  // 高い所や寝床の上にいるとき
+  #perchOptions() {
+    const { mind, perch } = this;
+    const act = activity(this.getHour());
+    const list = [];
+    this.stay++;
+    const add = (w, run, ...keys) => list.push({ w, run, keys });
+    const here = (action, k) => {
+      if (this.state !== action) add(k * mind.fresh(action, 160), () => this.enter(action));
+    };
+    const likes = perch.actions;
+    const roomy = !['fenceBack', 'fenceRight', 'sofaBack'].includes(perch.id); // 細い所では寝転ばない
+    here('sit', 1);
+    if (roomy) {
+      here('groom', 1.2 * mind.pull('dirty'));
+      here('lick', 1.0 * mind.pull('dirty'));
+      here('lie', 1.0 + mind.nature.lazy);
+      here('sleep', (likes.sleep ?? 0.15) * 0.8 * mind.pull('sleepy') * (1.3 - act));
+    }
+    if (this.#lens()) add(3 * mind.pull('lonely') * mind.fresh('camera', 90) * (0.3 + this.getAffection()), () => this.#peek(), 'camera');
+    // さらに上の段へ
+    for (const id of [].concat(perch.next ?? [])) {
+      const next = this.#perchById(id);
+      if (!this.#available(next)) continue;
+      const toCam = this.getCamera?.()?.perch === id;
+      const w = 1.2 * mind.pull('curious') * (0.4 + act) * mind.fresh(`at:${id}`, 400) + (toCam ? 4 * this.#cameraWish() : 0);
+      add(w, () => this.#hop(next), `at:${id}`);
+    }
+    add(0.35 * this.stay * (0.4 + act), () => this.#leavePerch());
+    return list;
+  }
+
+  // 床や地面にいるとき
+  #floorOptions() {
+    const { mind, zone } = this;
+    const hour = this.getHour();
+    const act = activity(hour);
+    const n = mind.nature;
+    const night = isNight(hour);
+    const list = [];
+    const add = (w, run, ...keys) => w > 0 && list.push({ w, run, keys });
+    const here = (action, k, sec = 200) => {
+      if (this.state !== action) add(k * mind.fresh(action, sec), () => this.enter(action));
+    };
+    here('idle', 0.5);
+    here('sit', 0.9);
+    here('lie', 0.35 + 0.5 * n.lazy);
+    here('groom', 0.8 * mind.pull('dirty'));
+    here('lick', 0.7 * mind.pull('dirty'));
+    here('sniff', zone === 'garden' ? 1.1 : 0.2);
+    // ぶらぶら歩く
+    add(0.7 * mind.pull('curious') * (0.3 + act) * mind.fresh('stroll', 90), () => this.#travel({ zone, action: Math.random() < 0.5 ? 'idle' : 'sit' }), 'stroll');
+    // 寝床へ行って寝る
+    const sleepy = mind.pull('sleepy') * (1.35 - act);
+    add(1.4 * sleepy * mind.fresh('sleep', 260), () => this.#goSleep());
+    // 飛び乗れる場所
+    for (const p of this.#groundPerches(zone)) {
+      const high = p.top.y > 0.7;
+      const w = 0.22 * mind.pull('curious') * (0.3 + act) * (high ? 0.4 + n.bold : 1) * mind.fresh(`at:${p.id}`, 500);
+      add(w, () => this.#goPerch(p), `at:${p.id}`);
+    }
+    if (zone === 'inside') {
+      // 窓ぎわで庭を眺める（明るい時間によくする）
+      add((night ? 0.15 : 0.7) * mind.fresh('window', 420), () => this.#travel({ zone, pos: new THREE.Vector3(0.9, 0, -1.55), face: Math.PI, action: 'sit', extra: 10 }), 'window');
+      add(0.8 * mind.pull('claws') * mind.fresh('scratch', 200), () => this.#goSpot('爪とぎ'));
+      add(0.8 * mind.pull('thirsty') * mind.fresh('drink', 260), () => this.#goSpot('水入れ'));
+      add(0.9 * mind.pull('hungry') * mind.fresh('meal', 320), () => this.#goSpot('ごはん皿'));
+      for (const s of this.world.inside.spots) {
+        if (s.action === 'rub') add(0.25 * (0.3 + act) * mind.fresh(`at:${s.name}`, 400), () => this.#goSpot(s.name), `at:${s.name}`);
+      }
+      if (this.play) add(1.1 * mind.pull('playful') * (0.15 + act) * (0.3 + n.playful) * mind.fresh('play', 200), () => this.#beginPlay(), 'play');
+      // 庭へ出る（夜は家にいたがる）
+      add((night ? 0.12 : 0.8) * mind.pull('curious') * (0.3 + act) * mind.fresh('door', 260), () => this.#travel({ zone: 'garden', action: 'sniff' }), 'door');
+    } else {
+      for (const s of this.world.garden.spots) {
+        if (s.dayOnly && !isDaytime(hour)) continue;
+        const w = s.action === 'sleep' ? 0.5 * sleepy : 0.45 * mind.pull('curious') * (0.3 + act);
+        add(w * mind.fresh(`at:${s.name}`, 400), () => this.#travel({ zone, pos: s.pos.clone(), face: s.face, action: s.action }), `at:${s.name}`);
+      }
+      // 家に入る（はじめての家に入るのは、大胆な猫ほど早い）
+      add((night ? 3 : 0.7) * (0.2 + n.bold) * (0.6 + mind.need.sleepy + mind.need.hungry) * mind.fresh('door', 200), () => this.#travel({ zone: 'inside', action: 'idle' }), 'door');
+    }
+    // 突然の運動会：活発な時間帯に、部屋や庭を走り回る
+    add(0.5 * mind.pull('playful') * act * act * n.playful * mind.fresh('zoom', 500), () => this.#zoom(), 'zoom');
+    // カメラのそばへ行く（なついているほど、よく来る）
+    const cam = this.getCamera?.();
+    if (cam && cam.zone === zone) add(3.2 * this.#cameraWish(), () => this.#goCamera(cam), 'camera');
+    return list;
+  }
+
+  // カメラのそばへ行きたい気持ち。なつき度が高いほど大きい
+  #cameraWish() {
+    const a = this.getAffection();
+    return this.mind.pull('lonely') * (0.12 + 1.5 * a) * this.mind.fresh('camera', 330 - 230 * a);
+  }
+
+  // ===================== それぞれの行き先 =====================
+
+  #goSpot(name) {
+    const s = this.world.inside.spots.find((x) => x.name === name);
+    if (!s || this.zone !== 'inside') return this.enter('idle');
+    // 前の猫がまだいたら、近くで順番を待つ
+    if (this.crowded?.(s.pos)) return this.enter('sit');
+    this.#travel({ zone: 'inside', pos: s.pos.clone(), face: s.face, action: s.action });
+  }
+
+  // 寝る場所を選ぶ：寝心地・日なた・仲よしの猫のとなり・最近使っていない所
+  #goSleep() {
+    const day = isDaytime(this.getHour());
+    const list = this.#groundPerches(this.zone)
+      .filter((p) => (p.actions.sleep ?? 0) >= 2)
+      .map((p) => ({
+        p,
+        w: p.actions.sleep * this.mind.fresh(`at:${p.id}`, 900) * (day && ['cushion', 'engawa', 'engawa2'].includes(p.id) ? 2.5 : 1)
+          * (p.top.y > 0.7 ? 0.3 + this.mind.nature.bold : 1) * (this.friendNear(p) ? 6 : 1),
+      }));
+    list.push({ p: null, w: 1.2 }); // その場でごろん
+    const { p } = pick(list);
+    if (!p) return this.enter('sleep');
+    this.mind.remember(`at:${p.id}`);
+    this.#goPerch(p, 'sleep');
+  }
+
+  // 床の場所へ歩いていく
+  #travel({ zone = this.zone, pos = null, face, action = 'idle', extra = 0, speed = null, ...rest }) {
+    this.#stopPlay();
+    this.arrival = { face, action, extra, ...rest };
+    this.gait = speed ?? WALK_SPEED * rand(0.88, 1.2) * (1.12 - 0.3 * this.mind.nature.lazy) * (0.6 + 0.4 * this.cat.size);
+    this.#buildPath(zone, pos);
+    this.#set('walk');
+    this.cat.setPose('stand');
+  }
+
+  // 高い所へ：飛びやすい場所まで歩いてから、ジャンプ
+  #goPerch(perch, then = null) {
+    this.#reserve(perch);
+    // 踏み切る場所は毎回少しずつ変える（そこから着地点までを計算して飛ぶ）
+    const side = new THREE.Vector3(Math.cos(perch.face), 0, -Math.sin(perch.face));
+    let base = perch.base.clone().addScaledVector(side, rand(-0.12, 0.12));
+    if (!this.world[perch.zone].nav.open(base.x, base.z)) base = perch.base.clone();
+    this.#travel({ zone: perch.zone, pos: base, perch, then });
+  }
+
+  // となりの段へ直接飛び移る
+  #hop(perch) {
+    this.#reserve(perch);
+    this.path = [];
+    this.arrival = { perch };
+    this.#set('walk');
+    this.cat.setPose('stand');
+  }
+
+  // 運動会：何か所かを走り回る
+  #zoom() {
+    this.#travel({ speed: rand(1.4, 1.9), zone: this.zone, action: 'idle', zoom: 2 + Math.floor(Math.random() * 3) });
+  }
+
+  // ===================== カメラ（見ている人）のそば =====================
+
+  // いま見ているカメラが、レンズに手が届く近さか
+  #lens() {
+    const cam = this.getCamera?.();
+    if (!cam) return null;
+    const d = Math.hypot(cam.eye.x - this.cat.root.position.x, cam.eye.z - this.cat.root.position.z);
+    return d < 0.75 && Math.abs(cam.eye.y - this.cat.root.position.y) < 0.8 ? cam : null;
+  }
+
+  #goCamera(cam) {
+    const a = this.getAffection();
+    this.mind.remember('camera');
+    const top = cam.perch && this.#perchById(cam.perch);
+    // カメラの前に棚があれば、登ってのぞきに行くこともある
+    if (top && Math.random() < 0.35 + 0.5 * a) {
+      const first = top.base ? top : this.#climbStart(top);
+      if (first && this.#available(top) && this.#available(first)) {
+        this.climb = top.id;
+        return this.#goPerch(first);
+      }
+    }
+    // なついていないうちは少し離れて座り、なつくほど近くまで来る
+    const pos = cam.pos.clone().lerp(cam.near, THREE.MathUtils.clamp(a * 1.3 + rand(-0.2, 0.3), 0, 1));
+    const face = Math.atan2(cam.eye.x - pos.x, cam.eye.z - pos.z);
+    this.#travel({ zone: cam.zone, pos, face, action: cam.touch ? 'camera' : Math.random() < 0.6 ? 'sit' : 'lie', extra: 4 + 14 * a, attend: 8 + 10 * a });
+  }
+
+  // 棚の一番下の段をさがす
+  #climbStart(top) {
+    let id = top.id;
+    for (let i = 0; i < 4; i++) {
+      const below = this.world.perches.find((p) => [].concat(p.next ?? []).includes(id));
+      if (!below || below.base) return below ?? null;
+      id = below.id;
+    }
+    return null;
+  }
+
+  // カメラをのぞきこむ：じっと見る → においを嗅ぐ → つつく → すりすり
+  #peek() {
+    const a = this.getAffection();
+    this.mind.remember('camera');
+    this.#set('camera');
+    this.cat.setPose('alert');
+    this.cat.attend(6);
+    const steps = ['look'];
+    if (Math.random() < 0.6) steps.push('sniff');
+    const pokes = Math.random() < 0.25 + 0.7 * a ? 1 + Math.floor(Math.random() * (1 + 2.5 * a)) : 0;
+    for (let i = 0; i < pokes; i++) steps.push('poke');
+    if (Math.random() < 0.2 + 0.7 * a) steps.push('rub');
+    steps.push('look');
+    this.peek = { steps, wait: 1.5 };
+  }
+
+  #updatePeek(dt) {
+    const k = this.peek;
+    const cam = this.#lens();
+    if (!cam) return this.enter('sit'); // カメラが切り替わった
+    const p = this.cat.root.position;
+    const err = this.faceTo(dt, Math.atan2(cam.eye.x - p.x, cam.eye.z - p.z));
+    this.watch = cam.eye;
+    k.wait -= dt;
+    // 前足がレンズに当たる瞬間
+    if (k.hit && this.cat.clipName === k.clip && this.cat.clipTime >= k.hit) {
+      k.hit = 0;
+      this.onEvent?.('poke');
+    }
+    if (k.wait > 0 || err > 0.25 || !this.cat.canMove) return;
+    const step = k.steps.shift();
+    if (!step) {
+      this.watch = null;
+      this.enter(Math.random() < 0.7 ? 'sit' : 'idle');
+      this.cat.attend(8);
+      return;
+    }
+    if (step === 'look') k.wait = rand(1.5, 4);
+    if (step === 'sniff') this.cat.strike(Math.random() < 0.5 ? 'Idle_5' : 'Idle_7', 'alert');
+    if (step === 'rub') this.cat.strike('Caress_idle', 'alert');
+    if (step === 'poke') {
+      k.clip = ['Attack_F', 'Attack_L', 'Attack_R'][Math.floor(Math.random() * 3)];
+      k.hit = k.clip === 'Attack_F' ? 0.6 : 0.5;
+      k.wait = 1;
+      this.cat.strike(k.clip, 'alert');
+    }
+  }
+
+  // ===================== 触れ合い =====================
 
   // 「呼ぶ」ボタン：気分となつき度しだいで、カメラの前まで来る
   // 戻り値：'come'（来る）'ignore'（ちらっと見るだけ）'sleeping'（寝ていて気づかない）'busy'（おやつに夢中）
-  call(spot) {
-    if (this.goingForTreat) return 'busy';
+  call(cam) {
+    if (this.goingForTreat || this.visiting) return 'busy';
     const a = this.getAffection();
     const asleep = this.state === 'sleep';
-    const chance = asleep ? 0.15 + 0.45 * a : 0.45 + 0.5 * a;
+    const chance = asleep ? 0.15 + 0.45 * a : 0.45 + 0.5 * a + 0.2 * (this.mind.need.lonely - 0.5);
     if (Math.random() > chance) {
       if (!asleep && this.state !== 'jump') this.cat.attend(1.5); // ちらっとこちらを見るだけ
       return asleep ? 'sleeping' : 'ignore';
     }
-    this.#approach(spot, { face: spot.face, action: 'sit', extra: 4 + 8 * a, attend: 8, called: true });
+    const pos = cam.pos.clone().lerp(cam.near, a);
+    const face = Math.atan2(cam.eye.x - pos.x, cam.eye.z - pos.z);
+    this.#approach({ zone: cam.zone, pos, face, action: cam.touch && Math.random() < 0.3 + a ? 'camera' : 'sit', extra: 4 + 8 * a, attend: 8, called: true, speed: 0.34 + 0.45 * a });
     return 'come';
   }
 
@@ -213,16 +390,15 @@ export class CatBrain {
   treat(spot) {
     if (this.goingForTreat) return 'busy';
     this.goingForTreat = true;
-    this.#approach(spot, { face: spot.face, action: 'eat' });
+    this.#approach({ zone: spot.zone, pos: spot.pos.clone(), face: spot.face, action: 'eat', speed: 0.75 });
     return 'come';
   }
 
   // 今撫でられる状態か（歩いている・ジャンプしている・食べているときは撫でられない）
   get canPet() {
-    return ['idle', 'sit', 'sleep'].includes(this.state) && this.cat.ready && !this.cat.jumping;
+    return ['idle', 'sit', 'lie', 'lick', 'sleep'].includes(this.state) && this.cat.ready && !this.cat.jumping;
   }
 
-  // 撫で始めた(true)／やめた(false)
   setPetting(on) {
     if (on === this.petting) return this.petting;
     if (on && !this.canPet) return false;
@@ -232,44 +408,43 @@ export class CatBrain {
     return on;
   }
 
-  // spot へ向かう。ジャンプ中なら着地してから、高い所にいたら降りてから
-  #approach(spot, arrival) {
+  // どこかへ向かう。ジャンプ中なら着地してから、高い所にいたら降りてから
+  #approach(trip) {
+    this.climb = null;
     this.#stopPlay();
-    // （着地した直後の処理の中では jumpPlan が空になっているので、そのまま向かってよい）
+    this.meet?.cancel();
     if (this.state === 'jump' && this.jumpPlan) {
-      this.pending = () => this.#approach(spot, arrival);
+      this.pending = () => this.#approach(trip);
       return;
     }
     if (this.perch) {
-      this.afterDown = () => this.#approach(spot, arrival);
+      this.afterDown = () => this.#approach(trip);
       this.#leavePerch();
       return;
     }
-    this.state = 'walk';
-    this.petting = false;
-    this.arrival = arrival;
-    this.#buildPath(spot.zone, spot.pos.clone());
-    this.cat.setPose('stand');
-    this.onChange?.('walk');
+    this.#travel(trip);
   }
 
-  // ===== おもちゃ遊び =====
+  // ===================== おもちゃ遊び =====================
+
+  #beginPlay() {
+    if (this.perch || this.zone !== 'inside' || !this.play?.start()) return this.enter('idle');
+    this.#set('play');
+  }
 
   // 「遊ぶ」ボタン：ねこじゃらしで遊びに来る
-  // 戻り値：'come'（来る）'sleeping'（寝ていて気づかない）'busy'（おやつに夢中）
   startWandPlay() {
-    if (!this.play) return 'busy';
-    if (this.goingForTreat) return 'busy';
+    if (!this.play || this.goingForTreat || this.visiting) return 'busy';
     if (this.state === 'play' && this.play.wandMode) return 'come';
     if (this.state === 'sleep' && Math.random() > 0.25 + 0.4 * this.getAffection()) return 'sleeping';
-    const wand = this.play.toys.wand;
+    this.meet?.cancel();
     if (this.state === 'jump' && this.jumpPlan) {
       this.pending = () => this.startWandPlay();
       return 'come';
     }
     if (this.perch || this.zone !== 'inside') {
       // 高い所や庭にいたら、まず部屋の床のねこじゃらしの近くまで来る
-      this.#approach({ zone: 'inside', pos: this.#nearFree(wand.pos) }, { play: 'wand' });
+      this.#approach({ zone: 'inside', pos: this.#nearFree(this.play.toys.wand.pos), playWand: true, speed: 0.8 });
       return 'come';
     }
     this.#beginWand();
@@ -278,23 +453,22 @@ export class CatBrain {
 
   #beginWand() {
     this.#stopPlay();
-    this.state = 'play';
-    this.petting = false;
     this.play.startWand();
-    this.onChange?.('play');
+    this.#set('play');
   }
 
-  // 「遊ぶ」をやめた：ねこじゃらしで遊んでいたら、ほかのことへ
   stopWandPlay() {
     if (this.state === 'play' && this.play.wandMode) this.endPlay();
-    else if (this.arrival?.play) this.enter('sit'); // 遊びに向かっている途中なら、その場で座る
+    else if (this.arrival?.playWand) this.enter('sit');
   }
 
-  // 遊び終えた（catPlay.js から呼ばれる）
+  // 遊び終えた：ひと息ついて、毛づくろいやごはんへ
   endPlay() {
     this.play.stop();
-    this.state = 'idle'; // #stopPlay がもう一度止めないように
-    this.enter(this.#pickNext('play'));
+    this.state = 'idle';
+    const r = Math.random();
+    this.mind.followUp = r < 0.55 ? (Math.random() < 0.5 ? 'groom' : 'lick') : null;
+    this.enter(r < 0.8 ? 'sit' : 'lie', -4);
   }
 
   #stopPlay() {
@@ -302,247 +476,247 @@ export class CatBrain {
     this.watch = null;
   }
 
-  // p の近くで、猫が立てる場所
+  // ===================== 場所と道 =====================
+
+  // 部屋の床のその点に、猫が立てるか
+  isFree(p, zone = 'inside') {
+    const { bounds: b, nav } = this.world[zone];
+    return p.x >= b.minX && p.x <= b.maxX && p.z >= b.minZ && p.z <= b.maxZ && nav.open(p.x, p.z, 0.05);
+  }
+
   #nearFree(p) {
-    for (let r = 0.3; r < 1.5; r += 0.2) {
-      for (let a = 0; a < 6.28; a += 0.8) {
-        const q = new THREE.Vector3(p.x + Math.sin(a) * r, 0, p.z + Math.cos(a) * r);
-        if (this.isFree(q)) return q;
-      }
+    for (let r = 0.3; r < 1.5; r += 0.2) for (let a = 0; a < 6.28; a += 0.8) {
+      const q = new THREE.Vector3(p.x + Math.sin(a) * r, 0, p.z + Math.cos(a) * r);
+      if (this.isFree(q)) return q;
     }
     return new THREE.Vector3(0, 0, 0.5);
   }
 
-  // 部屋の床のその点に、猫が立てるか（歩ける範囲の中で、家具と重ならない）
-  isFree(p, zone = 'inside') {
-    const { bounds, obstacles } = this.world[zone];
-    if (p.x < bounds.minX || p.x > bounds.maxX || p.z < bounds.minZ || p.z > bounds.maxZ) return false;
-    return !obstacles.some((o) => p.x > o.minX - 0.05 && p.x < o.maxX + 0.05 && p.z > o.minZ - 0.05 && p.z < o.maxZ + 0.05);
-  }
-
-  // catPlay.js が使う道順と向き変え
-  route(a, b, zone) {
-    return this.#route(a, b, zone);
-  }
-
-  steer(dt, want, maxRate) {
-    return this.#steer(dt, want, maxRate);
-  }
-
-  // ===== どこへ行くかを決める =====
-  #planTrip() {
-    const hour = this.getHour();
-    const from = this.zone;
-    // 部屋 → 庭へ出る確率、庭 → 部屋へ戻る確率（夜は家にいたがる）
-    const goOut = from === 'inside' && Math.random() < (isNight(hour) ? 0.08 : 0.35);
-    const goIn = from === 'garden' && Math.random() < (isNight(hour) ? 0.8 : 0.3);
-    const dest = goOut ? 'garden' : goIn ? 'inside' : from;
-
-    // 行き先の場所と、着いたらやること
-    let target;
-    this.arrival = null;
-    const visit = this.getCallSpot?.();
-    if (visit && visit.zone === dest && Math.random() < 0.15 * this.getAffection()) {
-      // なついていると、呼ばなくても自分からカメラの前へ来てこちらを見る
-      target = visit.pos.clone();
-      this.arrival = { face: visit.face, action: 'sit', extra: 4, attend: 6 };
-    } else if (dest === 'inside' && Math.random() < 0.2) {
-      // 窓ぎわに座って庭を眺める
-      target = new THREE.Vector3(0.88, 0, -1.55);
-      this.arrival = { face: Math.PI, action: 'sit', extra: 8 };
-    } else if (dest === 'inside' && this.world.inside.spots?.length && Math.random() < 0.25) {
-      // 爪とぎ・水飲みなど、部屋の中のお気に入りの場所
-      const spots = this.world.inside.spots;
-      const spot = spots[Math.floor(Math.random() * spots.length)];
-      target = spot.pos.clone();
-      this.arrival = { face: spot.face, action: spot.action };
-    } else if (Math.random() < PERCH_CHANCE[dest] && this.#groundPerches(dest).length) {
-      // 飛び乗れる場所へ行く（着いたらジャンプ）
-      const list = this.#groundPerches(dest);
-      const perch = list[Math.floor(Math.random() * list.length)];
-      target = perch.base.clone();
-      this.arrival = { face: perch.face, perch };
-    } else if (dest === 'garden' && Math.random() < 0.55) {
-      const spots = this.world.garden.spots.filter((s) => !s.dayOnly || isDaytime(hour));
-      const spot = spots[Math.floor(Math.random() * spots.length)];
-      target = spot.pos.clone();
-      this.arrival = { face: spot.face, action: spot.action, extra: spot.action === 'sleep' ? 15 : 0 };
+  #randomSpot(zone, from) {
+    const { bounds: b, nav } = this.world[zone];
+    for (let i = 0; i < 60; i++) {
+      const p = new THREE.Vector3(rand(b.minX, b.maxX), 0, rand(b.minZ, b.maxZ));
+      const d = p.distanceTo(from);
+      if (nav.open(p.x, p.z, 0.2) && d > 0.9 && (d < 3.2 || i > 30)) return p;
     }
-
-    this.#buildPath(dest, target);
+    return zone === 'garden' ? new THREE.Vector3(0, 0, -4.5) : new THREE.Vector3(0, 0, 0.5);
   }
 
-  // 今いる所から dest（'inside'／'garden'）の target までの通り道を組み立てる
-  // 違う場所へ行くときは窓を通る。target が無ければ、ほどよい場所を選ぶ
   #buildPath(dest, target) {
     const from = this.zone;
-    const door = this.world.door;
+    const { door } = this.world;
     const pos = this.cat.root.position.clone();
     if (dest !== from) {
       const near = from === 'inside' ? door.inside : door.outside;
       const far = from === 'inside' ? door.outside : door.inside;
       target ??= this.#randomSpot(dest, far);
-      this.path = [...this.#route(pos, near, from), far.clone(), ...this.#route(far, target, dest)];
+      this.path = [...this.world[from].nav.path(pos, near), far.clone(), ...this.world[dest].nav.path(far, target)];
     } else {
       target ??= this.#randomSpot(dest, pos);
-      this.path = this.#route(pos, target, dest);
+      this.path = this.world[dest].nav.path(pos, target);
     }
+    this.goal = { zone: dest, pos: target };
+    this.stuck = 0;
+    this.tries = 0;
   }
 
-  // 床や地面から直接飛び乗れる場所（夜の塀の上は行かない）
+  // 床や地面から直接飛び乗れて、空いている場所
   #groundPerches(zone) {
     const night = isNight(this.getHour());
-    return this.world.perches.filter((p) => p.zone === zone && p.base && !(night && zone === 'garden'));
+    const heavy = this.cat.look.body === 'fat' ? 0.75 : this.cat.look.body === 'kitten' ? 0.65 : 9; // 太った猫と子猫は、高い所へは飛べない
+    return this.world.perches.filter((p) => p.zone === zone && p.base && !p.outside && p.top.y < heavy && this.#available(p) && !(night && p.id.startsWith('fence')));
   }
 
   #perchById(id) {
     return this.world.perches.find((p) => p.id === id);
   }
 
-  // ===== ジャンプ =====
-  // 立ち上がってから to へ飛ぶ。着地したら done を呼ぶ
-  #startJump(to, opts, done) {
+  #available(p) {
+    return !!p && (!p.by || p.by === this);
+  }
+
+  #reserve(p) {
+    if (this.reserved && this.reserved !== p && this.reserved !== this.perch) this.reserved.by = null;
+    this.reserved = p;
+    if (p) p.by = this;
+  }
+
+  // 乗っている場所と、取っておいた場所を手放す
+  release() {
+    if (this.perch) this.perch.by = null;
+    if (this.reserved) this.reserved.by = null;
+    this.perch = null;
+    this.reserved = null;
+  }
+
+  // ===================== ジャンプ =====================
+
+  // 今いる場所から to へ飛ぶ（立ち上がってから踏み切る）
+  jumpTo(to, opts, done) {
     this.#stopPlay();
-    this.state = 'jump';
     this.speed = 0;
-    this.jumpPlan = { to, opts, done, started: false };
+    this.jumpPlan = { to, opts: { hits: this.#hits, ...opts }, done, started: false };
+    this.#set('jump');
     this.cat.setPose('stand');
-    this.onChange?.('jump');
   }
 
-  // 飛び乗った場所で：向き直ってから、くつろぐ（または、さらに上の段へ）
-  #onPerch(perch, { leaving = false, then = null } = {}) {
-    this.perch = perch;
-    this.state = 'walk'; // 向き直りは「その場で歩く」処理を使う
-    this.path = [];
-    // next はひとつの id か、id の配列（配列ならどれかを選ぶ）
-    const ids = [].concat(perch.next ?? []);
-    const next = ids.length && !leaving && Math.random() < 0.6 ? this.#perchById(ids[Math.floor(Math.random() * ids.length)]) : null;
-    if (then) {
-      this.arrival = { face: perch.faceTop, action: then }; // 寝るために来たので、そのまま寝る
-    } else if (next) {
-      this.arrival = { face: next.face, perch: next };
-    } else if (leaving) {
-      this.arrival = { face: perch.faceTop, action: 'idle', extra: -3 }; // 少しだけ止まって、また降りる
-    } else {
-      this.arrival = { face: perch.faceTop, action: pickWeighted(perch.actions) };
-    }
-  }
-
-  // 乗っている場所から降りる：降りる先の方を向いてから飛ぶ
-  #leavePerch() {
-    const p = this.perch;
-    const to = p.down;
-    const pos = this.cat.root.position;
-    this.state = 'walk';
-    this.petting = false;
-    this.path = [];
-    this.arrival = { face: Math.atan2(to.x - pos.x, to.z - pos.z), jumpDown: p };
-    this.cat.setPose('stand'); // 座っていたり寝ていたりしたら、まず立ち上がる
-    this.onChange?.('walk');
-  }
-
-  // 線分 a→b が障害物にぶつからないか（10か所を調べる）
-  #clear(a, b, zone) {
-    const obs = this.world[zone].obstacles;
-    for (let s = 1; s <= 10; s++) {
-      const x = THREE.MathUtils.lerp(a.x, b.x, s / 10);
-      const z = THREE.MathUtils.lerp(a.z, b.z, s / 10);
-      if (obs.some((o) => x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ)) return false;
-    }
-    return true;
-  }
-
-  // a から b への道順。まっすぐ行けないときは、両方から見通せる中継点を1つはさむ
-  #route(a, b, zone) {
-    if (this.#clear(a, b, zone)) return [b.clone()];
-    for (let i = 0; i < 40; i++) {
-      const via = this.#randomPoint(zone);
-      if (this.#clear(a, via, zone) && this.#clear(via, b, zone)) return [via, b.clone()];
-    }
-    return [b.clone()];
-  }
-
-  #randomPoint(zone) {
-    const { bounds } = this.world[zone];
-    return new THREE.Vector3(
-      THREE.MathUtils.lerp(bounds.minX, bounds.maxX, Math.random()),
-      0,
-      THREE.MathUtils.lerp(bounds.minZ, bounds.maxZ, Math.random()),
-    );
-  }
-
-  // 場所の中で、障害物と重ならず、from から少し離れたランダムな地点
-  #randomSpot(zone, from) {
-    const obs = this.world[zone].obstacles;
-    for (let tries = 0; tries < 40; tries++) {
-      const p = this.#randomPoint(zone);
-      const inside = obs.some((o) => p.x > o.minX - 0.1 && p.x < o.maxX + 0.1 && p.z > o.minZ - 0.1 && p.z < o.maxZ + 0.1);
-      if (!inside && p.distanceTo(from) > 0.8) return p;
-    }
-    return zone === 'garden' ? new THREE.Vector3(0, 0, -4.5) : new THREE.Vector3(0, 0, 0.5);
-  }
-
-  // ===== 毎フレーム =====
-  update(dt) {
-    const root = this.cat.root;
-
-    if (this.state === 'jump') {
-      this.turnRate = 0;
-      const j = this.jumpPlan;
-      if (!j.started) {
-        // 立った姿勢になってから踏み切る
-        if (this.cat.canMove) {
-          this.cat.jump(j.to, j.opts);
-          j.started = true;
-        }
-      } else if (!this.cat.jumping) {
-        this.jumpPlan = null;
-        j.done();
-        // ジャンプ中に呼ばれていたら、着地してから向かう
-        if (this.pending) {
-          const f = this.pending;
-          this.pending = null;
-          f();
-        }
+  // 飛んでいる途中の点 p（足の高さ）が、家具にめり込んでいるか
+  #hits = (p, from, to) => {
+    const inside = (o, q, m = 0) => q.x > o.minX + m && q.x < o.maxX - m && q.z > o.minZ + m && q.z < o.maxZ - m;
+    const dx = to.x - from.x;
+    const dz = to.z - from.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const nose = { x: p.x + (dx / d) * 0.1, z: p.z + (dz / d) * 0.1 }; // 体の前の方も調べる
+    for (const zone of [this.world.inside, this.world.garden]) {
+      for (const o of zone.obstacles) {
+        // 着地点や出発点がその家具の「中」や「下の段」なら、中に入れる家具なので調べない
+        if ((inside(o, to) && to.y < o.h - 0.03) || (inside(o, from) && from.y < o.h - 0.03)) continue;
+        if (p.y < o.h - 0.02 && (inside(o, p, 0.04) || inside(o, nose, 0.04))) return true;
       }
-      return;
     }
+    return false;
+  };
 
-    if (this.state === 'play') {
-      this.play.update(dt);
-      return;
-    }
-
-    if (this.state === 'walk') {
-      // 座っている・寝ているところから立ち上がる途中は、まだ動かない
-      if (!this.cat.canMove) {
-        this.speed = 0;
-        this.turnRate = 0;
+  // 飛び乗ったところ
+  #onPerch(perch, { leaving = false, then = null } = {}) {
+    if (this.perch && this.perch !== perch) this.perch.by = null;
+    this.perch = perch;
+    this.reserved = perch;
+    perch.by = this;
+    this.stay = 0;
+    this.path = [];
+    this.#set('walk'); // 向き直りは「その場で歩く」処理を使う
+    // カメラの前の棚へ登っている途中なら、次の段へ
+    if (this.climb && !leaving) {
+      if (perch.id === this.climb) {
+        this.climb = null;
+        this.arrival = { face: perch.faceTop, action: 'camera' };
         return;
       }
-      const next = this.path[0];
-      if (!next) return this.#arrive(dt);
-      const to = new THREE.Vector3().subVectors(next, root.position);
-      to.y = 0;
-      const dist = to.length();
-      // 目的地の方へ向きを変える（正面は +z なので atan2(x, z)）
-      const want = Math.atan2(to.x, to.z);
-      const moving = this.speed > 0.1;
-      const facingError = this.#steer(dt, want, moving ? TURN_WALKING : TURN_IN_PLACE);
-      // ずれが小さければ歩きながら弧を描いて曲がる（少し速度を落とす）
-      // 真後ろのように大きくずれていたら、立ち止まって足を踏み替えながら向きを変える
-      const targetSpeed = facingError < 0.5 ? WALK_SPEED : facingError < 1.5 ? WALK_SPEED * 0.55 : 0;
-      this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 3);
-      const step = Math.min(dist, this.speed * dt);
-      root.position.x += Math.sin(root.rotation.y) * step;
-      root.position.z += Math.cos(root.rotation.y) * step;
-      if (dist < 0.07) this.path.shift(); // この点に着いたので次の点へ
+      const next = [].concat(perch.next ?? []).map((id) => this.#perchById(id)).find((p) => p && (p.id === this.climb || [].concat(p.next ?? []).includes(this.climb)));
+      if (next && this.#available(next)) return this.#hop(next);
+      this.climb = null;
+    }
+    const wobble = rand(-0.25, 0.25); // 座る向きも毎回少し変える
+    if (leaving) this.arrival = { action: 'idle', extra: -3, leave: true };
+    else this.arrival = { face: perch.faceTop + wobble, action: then ?? this.#firstAction(perch) };
+  }
+
+  #firstAction(perch) {
+    const m = this.mind;
+    const like = { sleep: m.pull('sleepy'), groom: m.pull('dirty'), sit: 1, idle: 0.5, lie: 1, camera: 2 };
+    return pick(Object.entries(perch.actions).map(([a, w]) => ({ a, w: w * like[a] * m.fresh(a, 160) }))).a;
+  }
+
+  // 降りる：降りる先を決めて、そちらへ向いてから飛ぶ
+  #leavePerch() {
+    const p = this.perch;
+    const lower = p.downTo && this.#perchById(p.downTo);
+    if (lower && !this.#available(lower) && (this.waited = (this.waited ?? 0) + 1) < 4) return this.enter('sit'); // 下の段にほかの猫がいるので待つ
+    this.waited = 0;
+    const to = p.down.clone();
+    if (!lower) {
+      const nav = this.world[p.zone].nav;
+      const q = to.clone().add(new THREE.Vector3(rand(-0.15, 0.15), 0, rand(-0.15, 0.15)));
+      if (nav.open(q.x, q.z)) to.copy(q);
+      to.y = this.#ground(to.x, to.z);
+    }
+    this.path = [];
+    this.arrival = { jumpDown: p, to };
+    this.#set('walk');
+    this.cat.setPose('stand'); // 座っていたり寝ていたりしたら、まず立ち上がる
+  }
+
+  // ===================== 塀の外から来る・帰る（herd.js から） =====================
+
+  // 塀の外の点 from に立ち、塀に飛び乗って、庭へ降りる
+  arriveOver(gate) {
+    this.visiting = true;
+    const root = this.cat.root;
+    root.position.copy(gate.out);
+    root.rotation.y = Math.atan2(gate.top.x - gate.out.x, gate.top.z - gate.out.z);
+    this.jumpTo(gate.top.clone(), { clear: 0.08 }, () => {
+      this.path = [];
+      this.arrival = { face: gate.inward, call: () => {
+        // 塀の上で庭の様子をうかがってから降りる
+        this.enter('sit', -3);
+        this.after = () => this.#turnAndJump(gate.in.clone(), () => {
+          this.visiting = false;
+          this.enter(Math.random() < 0.6 ? 'sniff' : 'idle');
+        });
+      } };
+      this.#set('walk');
+    });
+  }
+
+  // 塀の下の抜け穴から入ってくる（塀をこえられない子猫など）
+  arriveThrough(gate) {
+    this.visiting = true;
+    const root = this.cat.root;
+    root.position.copy(gate.out);
+    root.rotation.y = gate.inward;
+    this.gait = 0.26;
+    this.path = [gate.in.clone()];
+    this.goal = null;
+    this.arrival = { call: () => {
+      this.visiting = false;
+      this.enter('sniff');
+    } };
+    this.#set('walk');
+  }
+
+  leaveThrough(gate, done) {
+    this.visiting = true;
+    this.#approach({ zone: 'garden', pos: gate.in.clone(), face: gate.inward + Math.PI, call: () => {
+      this.path = [gate.out.clone()];
+      this.arrival = { call: done };
+      this.#set('walk');
+    } });
+  }
+
+  // 庭から塀をこえて帰る。いなくなったら done を呼ぶ
+  leaveOver(gate, done) {
+    this.visiting = true;
+    this.#approach({ zone: 'garden', pos: gate.in.clone(), call: () => {
+      this.#turnAndJump(gate.top.clone(), () => {
+        this.enter('idle', -3);
+        this.after = () => this.#turnAndJump(gate.out.clone(), done);
+      });
+    } });
+  }
+
+  // to の方を向いてから飛ぶ
+  #turnAndJump(to, done) {
+    this.path = [];
+    this.arrival = { jumpTo: to, done };
+    this.#set('walk');
+    this.cat.setPose('stand');
+  }
+
+  // ===================== 毎フレーム =====================
+  update(dt) {
+    this.turnErr = 0;
+    if (!this.cat.ready) return;
+    this.mind.update(dt, this.state === 'walk' && this.arrival?.zoom !== undefined ? 'zoom' : this.state, this.getHour());
+
+    if (this.state === 'jump') return this.#updateJump();
+    this.#fall(dt);
+    if (this.state === 'play') return this.play.update(dt);
+    if (this.state === 'social') return; // social.js が動かす
+    if (this.state === 'camera') return this.#updatePeek(dt);
+    if (this.state === 'walk') {
+      if (!this.cat.canMove) {
+        // 座っている・寝ているところから立ち上がる途中は、まだ動かない
+        this.speed = 0;
+        this.turnRate = 0;
+      } else if (!this.path.length) this.#arrive(dt);
+      else {
+        this.#follow(dt, this.gait);
+        this.#unstick();
+      }
       return;
     }
-
-    this.speed += (0 - this.speed) * Math.min(1, dt * 6);
-    this.turnRate += (0 - this.turnRate) * Math.min(1, dt * 6);
+    this.halt(dt);
 
     // 撫でられているあいだは、その場にとどまる
     // ただし続けて撫でられすぎると満足して離れていく（なついているほど長く撫でさせてくれる）
@@ -552,81 +726,326 @@ export class CatBrain {
         this.petTime = 0;
         this.onEvent?.('enough');
         if (this.perch) this.#leavePerch();
-        else this.enter('walk');
+        else this.#travel({ action: 'sit' });
       }
       return;
     }
     this.petTime = Math.max(0, this.petTime - dt * 0.5); // 撫でていないと、だんだん落ち着く
 
     this.timer -= dt;
-    if (this.timer <= 0) {
-      if (this.state === 'eat') {
-        this.goingForTreat = false;
-        this.onEvent?.('ate');
+    if (this.timer <= 0) this.#finish();
+  }
+
+  // 今の行動が終わった
+  #finish() {
+    const done = this.state;
+    const m = this.mind;
+    if (done === 'eat') {
+      this.goingForTreat = false;
+      this.onEvent?.('ate');
+    }
+    if (this.after) {
+      const f = this.after;
+      this.after = null;
+      return f();
+    }
+    if (this.leaving && this.perch) {
+      this.leaving = false;
+      return this.#leavePerch();
+    }
+    // 自然な続き：食べたら毛づくろい、毛づくろいのあとは眠くなる、起きたら爪とぎ
+    const r = Math.random();
+    if ((done === 'eat' || done === 'meal') && r < 0.75) m.followUp = r < 0.4 ? 'lick' : 'groom';
+    else if ((done === 'groom' || done === 'lick') && m.need.sleepy > 0.5 && r < 0.4) m.followUp = 'sleep';
+    else if (done === 'lie' && m.need.sleepy > 0.55 && r < 0.6) m.followUp = 'sleep';
+    else if (done === 'sleep') {
+      m.need.sleepy *= 0.5;
+      if (r < 0.3 && !this.perch && this.zone === 'inside') m.followUp = 'scratch';
+      else if (r < 0.55) m.followUp = 'groom';
+    }
+    this.#choose();
+  }
+
+  #updateJump() {
+    this.turnRate = 0;
+    const j = this.jumpPlan;
+    if (!j.started) {
+      if (this.cat.canMove) {
+        this.cat.jump(j.to, j.opts);
+        j.started = true;
       }
-      if (this.perch) this.#leavePerch(); // 高い所にいるときは、まず降りる
-      else this.enter(this.#pickNext(this.state));
+      return;
+    }
+    if (this.cat.jumping) return;
+    this.jumpPlan = null;
+    j.done();
+    if (this.pending) {
+      // ジャンプ中に呼ばれていたら、着地してから向かう
+      const f = this.pending;
+      this.pending = null;
+      f();
     }
   }
 
-  // want の方へ向きを変える。回る速さは急に変えず、だんだん上げてだんだん緩める
-  // （急に回り始めたり止まったりすると、機械のように見えるため）
-  // 戻り値：まだ残っている向きのずれ（ラジアン）
-  #steer(dt, want, maxRate) {
+  // その場所の床の高さ（デッキの上など）
+  #ground(x, z) {
+    return z < DOOR_Z ? this.world.garden.groundY?.(x, z) ?? 0 : 0;
+  }
+
+  // 重力：足元に何もなければ落ちる。小さな段差は、足の運びに合わせてなめらかに上がる
+  #fall(dt) {
+    if (this.cat.jumping || this.perch || (this.visiting && this.cat.root.position.y > 0.5)) return;
+    const p = this.cat.root.position;
+    const y = this.#ground(p.x, p.z);
+    if (p.y > y + 0.04) {
+      this.fallSpeed += GRAVITY * dt;
+      p.y = Math.max(y, p.y - this.fallSpeed * dt);
+    } else {
+      this.fallSpeed = 0;
+      p.y += (y - p.y) * Math.min(1, dt * 10);
+    }
+  }
+
+  // path の点を順にたどって進む。着いたら true
+  #follow(dt, speed) {
     const root = this.cat.root;
-    const err = angleDiff(root.rotation.y, want);
-    const target = THREE.MathUtils.clamp(err * 2.8, -maxRate, maxRate);
-    this.turnRate += (target - this.turnRate) * Math.min(1, dt * 4);
-    root.rotation.y += this.turnRate * dt;
+    // 通り過ぎてよい途中の点は、少し手前で次へ向かう（角を丸く曲がる）
+    const near = (p, r) => Math.hypot(p.x - root.position.x, p.z - root.position.z) < r;
+    while (this.path.length > 1 && near(this.path[0], 0.16)) this.path.shift();
+    const next = this.path[0];
+    const dx = next.x - root.position.x;
+    const dz = next.z - root.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.05) {
+      this.path.shift();
+      return !this.path.length;
+    }
+    const fast = speed > 0.6;
+    const err = this.steer(dt, Math.atan2(dx, dz), this.speed > 0.1 ? (fast ? 3.6 : 2.0) : 3.0);
+    // 目的地とのずれが小さければ、歩きながら弧を描いて曲がる
+    // 横や後ろなら、立ち止まってそちらへ向き直ってから歩き出す
+    let want = err < 0.45 ? speed : err < 1.1 ? speed * 0.5 : fast && this.speed > 0.5 ? speed * 0.3 : 0;
+    if (this.path.length === 1) want = Math.min(want, 0.14 + dist * (fast ? 2.4 : 1.6)); // 手前でゆるめる
+    if (this.speed < 0.06 && err > 0.6) want = 0;
+    this.speed += (want - this.speed) * Math.min(1, dt * (fast ? 4.5 : 3.5));
+    const step = Math.min(dist, this.speed * dt);
+    // すぐそばの点は向きがずれていても通り過ぎないよう、点の方へ寄せる
+    const pull = dist < 0.15 ? 1 - dist / 0.15 : 0;
+    root.position.x += (Math.sin(root.rotation.y) * (1 - pull) + (dx / dist) * pull) * step;
+    root.position.z += (Math.cos(root.rotation.y) * (1 - pull) + (dz / dist) * pull) * step;
+    this.squeeze = Math.max(0, (this.squeeze ?? 0) - dt);
+    this.#pushOut();
+
+    // 0.8秒ごとに「進めているか」を調べる（家具やほかの猫に引っかかっていないか）
+    const c = (this.probe ??= { t: 0, x: 0, z: 0, r: 0 });
+    c.t += dt;
+    if (c.t > 0.8) {
+      const moved = Math.hypot(root.position.x - c.x, root.position.z - c.z) + Math.abs(root.rotation.y - c.r) * 0.2;
+      this.stuck = moved < 0.05 ? this.stuck + c.t : 0;
+      if (this.stuck > 0) this.squeeze = 1.2;
+      this.probe = { t: 0, x: root.position.x, z: root.position.z, r: root.rotation.y };
+    }
+    return false;
+  }
+
+  // 体（胸と腰の2つの円）が家具に当たっていたら、外へ押し出す
+  #pushOut() {
+    const { obstacles } = this.world[this.zone];
+    const root = this.cat.root;
+    const p = root.position;
+    if (p.y > 0.1) return;
+    const r = 0.07;
+    // 狭い所で進めなくなったら、少しのあいだ体の中心だけで判定して、すり抜ける
+    for (const off of this.squeeze > 0 ? [0] : [0.12, -0.12]) {
+      const x = p.x + Math.sin(root.rotation.y) * off * this.cat.size;
+      const z = p.z + Math.cos(root.rotation.y) * off * this.cat.size;
+      for (const o of obstacles) {
+        // 家具のいちばん近い点から離れる向きに押す（角が丸くなるので、角に沿ってするりと曲がれる）
+        const nx = THREE.MathUtils.clamp(x, o.minX, o.maxX);
+        const nz = THREE.MathUtils.clamp(z, o.minZ, o.maxZ);
+        const gap = Math.hypot(x - nx, z - nz);
+        if (gap >= r) continue;
+        if (gap > 0.001) {
+          const d = Math.min(r - gap, 0.03); // 一度に大きく動かさない（飛んだように見えるため）
+          p.x += ((x - nx) / gap) * d;
+          p.z += ((z - nz) / gap) * d;
+          continue;
+        }
+        // 中に入ってしまっていたら、いちばん近い面から出す
+        const push = [x - o.minX, o.maxX - x, z - o.minZ, o.maxZ - z];
+        const k = push.indexOf(Math.min(...push));
+        if (k === 0) p.x -= 0.03;
+        if (k === 1) p.x += 0.03;
+        if (k === 2) p.z -= 0.03;
+        if (k === 3) p.z += 0.03;
+      }
+    }
+  }
+
+  // ----- catPlay.js と social.js も使う、体の動かし方 -----
+
+  // target へ向かって進む（家具はよける）。着いたら true
+  moveTo(dt, target, speed) {
+    if (!this.cat.canMove) {
+      this.halt(dt, true);
+      return false;
+    }
+    this.replan = (this.replan ?? 0) - dt;
+    if (this.replan <= 0 || !this.path.length) {
+      this.path = this.world[this.zone].nav.path(this.cat.root.position, target);
+      this.replan = 0.4;
+    }
+    return this.#follow(dt, speed);
+  }
+
+  // その場で angle の方へ向く。戻り値：残りのずれ
+  faceTo(dt, angle) {
+    this.speed += (0 - this.speed) * Math.min(1, dt * 8);
+    if (!this.cat.canMove) {
+      this.turnRate = 0;
+      return Math.abs(angleDiff(this.cat.root.rotation.y, angle));
+    }
+    return this.steer(dt, angle, 3.0);
+  }
+
+  // 止まる
+  halt(dt, now = false) {
+    this.speed = now ? 0 : this.speed * Math.max(0, 1 - dt * 7);
+    this.turnRate = now ? 0 : this.turnRate * Math.max(0, 1 - dt * 9);
+  }
+
+  // want の方へ向きを変える。戻り値：まだ残っている向きのずれ（ラジアン）
+  //   「あとどれだけで止まれるか」から速さを決めるので、行き過ぎて戻ることがない
+  //   （ブレーキの距離の式 v² = 2 × 加速度 × 残り）
+  steer(dt, want, maxRate) {
+    const root = this.cat.root;
+    let err = angleDiff(root.rotation.y, want);
+    // 真後ろ近くでは左右どちらの回りもほぼ同じ。回り始めた向きを変えない
+    if (Math.abs(err) > 2.4 && this.turnRate * err < 0 && Math.abs(this.turnRate) > 0.2) err -= Math.sign(err) * 2 * Math.PI;
+    this.turnErr = err;
+    const acc = 9;
+    const target = Math.sign(err) * Math.min(maxRate, Math.sqrt(2 * acc * 0.6 * Math.abs(err)));
+    this.turnRate += THREE.MathUtils.clamp(target - this.turnRate, -acc * dt * 1.6, acc * dt * 1.6);
+    const step = this.turnRate * dt;
+    if (Math.abs(err) < 0.015 || (step * err > 0 && Math.abs(step) >= Math.abs(err))) {
+      root.rotation.y += err;
+      this.turnRate = 0;
+      return 0;
+    }
+    root.rotation.y += step;
     return Math.abs(err);
   }
 
-  // 目的地に着いたとき：向きを合わせてから、決めておいた行動へ
+  // 目的地に着いたとき
   #arrive(dt) {
     const root = this.cat.root;
-    this.speed += (0 - this.speed) * Math.min(1, dt * 6);
-    const a = this.arrival;
-    if (a?.face !== undefined && (Math.abs(angleDiff(root.rotation.y, a.face)) > 0.08 || Math.abs(this.turnRate) > 0.15)) {
-      this.#steer(dt, a.face, TURN_IN_PLACE); // その場で足を踏み替えながら向きを変える
-      return;
-    }
+    const a = this.arrival ?? {};
+    // 飛ぶときは、着地点の方を向く（そのとき立っている場所から計算する）
+    const to = a.perch ? (a.jump ??= this.#landing(a.perch)) : a.jumpDown ? a.to : a.jumpTo ?? null;
+    const face = to ? Math.atan2(to.x - root.position.x, to.z - root.position.z) : a.face;
+    if (face !== undefined) {
+      if (this.faceTo(dt, face) > (to ? 0.12 : 0.06)) return;
+    } else this.halt(dt);
+    if (this.speed > 0.05) return;
     this.speed = 0;
     this.turnRate = 0;
-    if (a?.perch) {
-      // 飛び乗る
-      const perch = a.perch;
-      this.#startJump(perch.top, { up: true, clear: perch.clear }, () => this.#onPerch(perch, { then: a.then }));
-    } else if (a?.jumpDown) {
-      // 飛び降りる（降りた先が下の段なら、そこで少し止まってからまた降りる）
-      const p = a.jumpDown;
-      this.#startJump(p.down, { up: false, clear: 0.05 }, () => {
-        if (p.downTo) {
-          this.#onPerch(this.#perchById(p.downTo), { leaving: true });
-        } else if (this.afterDown) {
-          // 呼ばれて降りてきたので、そのまま向かう
-          this.perch = null;
-          const f = this.afterDown;
-          this.afterDown = null;
-          f();
-        } else {
-          this.perch = null;
-          this.enter(this.#pickNext('walk'));
-        }
-      });
-    } else if (a?.play) {
-      this.#beginWand(); // ねこじゃらしの近くまで来たので、遊び始める
-    } else if (a?.action) {
-      this.enter(a.action);
-      this.timer += a.extra ?? 0;
-      if (a.attend) this.cat.attend(a.attend); // カメラの前に来たら、こちらをじっと見る
-      if (a.called) this.onEvent?.('arrived');
-    } else {
-      this.enter(this.#pickNext('walk'));
+    if (a.perch) return this.jumpTo(to, { clear: a.perch.clear }, () => this.#onPerch(a.perch, { then: a.then }));
+    if (a.jumpDown) return this.#jumpDown(a.jumpDown, to);
+    if (a.jumpTo) return this.jumpTo(to, { clear: 0.06 }, a.done);
+    if (a.call) return a.call();
+    if (a.playWand) return this.#beginWand();
+    if (a.zoom > 0) return this.#travel({ speed: rand(1.4, 1.9), zone: this.zone, action: 'idle', zoom: a.zoom - 1 });
+    if (a.called) this.onEvent?.('arrived');
+    if (a.action === 'camera') return this.#lens() ? this.#peek() : this.enter('sit');
+    this.enter(a.action ?? 'idle', a.extra);
+    this.leaving = !!a.leave;
+    if (a.attend) this.cat.attend(a.attend); // カメラの前に来たら、こちらをじっと見る
+  }
+
+  // 着地点：広い場所なら毎回少しずつ変える
+  #landing(p) {
+    const s = p.spread ?? 0;
+    return p.top.clone().add(new THREE.Vector3(rand(-s, s), 0, rand(-s, s)));
+  }
+
+  // 飛び降りる（降りた先が下の段なら、そこで少し止まってからまた降りる）
+  #jumpDown(p, to) {
+    this.jumpTo(to, { clear: 0.04 }, () => {
+      const lower = p.downTo && this.#perchById(p.downTo);
+      if (lower) return this.#onPerch(lower, { leaving: true });
+      this.release();
+      const f = this.afterDown;
+      this.afterDown = null;
+      if (f) f(); // 呼ばれて降りてきたので、そのまま向かう
+      else this.enter('idle', -2);
+    });
+  }
+
+  // 歩いている途中で進めなくなったときの後始末
+  #unstick() {
+    if (!this.path.length || this.stuck < 1.6) return;
+    this.stuck = 0;
+    this.tries = (this.tries ?? 0) + 1;
+    if (this.tries < 3 && this.goal) {
+      const t = this.tries;
+      this.#buildPath(this.goal.zone, this.goal.pos);
+      this.tries = t;
+      return;
     }
+    // あきらめる
+    const last = this.path[this.path.length - 1];
+    if (last.distanceTo(this.cat.root.position) < 0.25 || this.visiting) return (this.path = []);
+    this.#reserve(null);
+    this.climb = null;
+    if (this.arrival?.action === 'eat') this.goingForTreat = false;
+    this.enter('idle');
+  }
+
+  // アプリを開いたとき：時間帯に合った場所と行動の「途中」から始める
+  // （このあと herd.js が、しばらくぶん時間を早送りする）
+  startSomewhere() {
+    const m = this.mind;
+    const root = this.cat.root;
+    const act = activity(this.getHour());
+    m.need.sleepy = THREE.MathUtils.clamp(1 - act + rand(-0.25, 0.25), 0.05, 1);
+    const night = isNight(this.getHour());
+    const zone = this.cat.look.id === 'home' || Math.random() < 0.6 ? (Math.random() < (night ? 0.03 : 0.2) ? 'garden' : 'inside') : 'garden';
+    const beds = this.#groundPerches(zone);
+    if (beds.length && Math.random() < 0.75 - 0.35 * act) {
+      const perch = pick(beds.map((p) => ({ p, w: 0.5 + (p.actions.sleep ?? 0) }))).p;
+      root.position.copy(this.#landing(perch));
+      root.rotation.y = perch.faceTop + rand(-0.3, 0.3);
+      this.perch = this.reserved = perch;
+      perch.by = this;
+      this.stay = 0;
+      this.enter(Math.random() < m.need.sleepy ? 'sleep' : this.#firstAction(perch));
+    } else {
+      root.position.copy(this.#randomSpot(zone, new THREE.Vector3(9, 0, 9)));
+      root.position.y = this.#ground(root.position.x, root.position.z);
+      root.rotation.y = rand(-Math.PI, Math.PI);
+      this.#choose();
+    }
+  }
+
+  // social.js から：猫どうしの関わりを始める／終える
+  beginSocial(meet) {
+    this.#stopPlay();
+    this.meet = meet;
+    this.path = [];
+    this.#set('social');
+  }
+
+  endSocial(next = 'sit', extra = -4) {
+    this.meet = null;
+    this.watch = null;
+    if (this.state !== 'social') return;
+    if (next === 'flee') return this.#travel({ speed: 1.3, action: 'sit', zone: this.zone });
+    if (next === 'away') return this.#travel({ action: 'sit', zone: this.zone });
+    this.enter(next, extra);
   }
 }
 
 // 角度の差を -π〜π にそろえる（359°と1°の差を2°と考えるため）
-function angleDiff(a, b) {
+export function angleDiff(a, b) {
   return Math.atan2(Math.sin(b - a), Math.cos(b - a));
 }

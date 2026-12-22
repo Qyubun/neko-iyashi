@@ -108,17 +108,17 @@ export function createDaylight(scene) {
     sun.intensity = 2.4 * day;
     sun.color.copy(tmp.copy(NOON_SUN).lerp(LOW_SUN, golden));
 
-    hemi.intensity = 0.1 + 1.0 * day + (lampOn ? 0.35 * (1 - day) : 0); // 照明の照り返しも足す
+    hemi.intensity = 0.16 + 1.45 * day + (lampOn ? 0.8 * (1 - day) : 0); // 照明の照り返しも足す
     hemi.color.set(day > 0.3 ? '#fff6ea' : lampOn ? '#ffe2c0' : '#8090c0');
     moon.intensity = 0.6 * (1 - day);
-    bounce.intensity = 2.2 * day;
+    bounce.intensity = 3.2 * day;
 
     // 照明は少しずつ明るさを変える（パッと切り替わらないように）
     // （開いた直後だけは、すぐにその明るさにする）
-    const lampTarget = lampOn ? 5 : 0;
+    const lampTarget = lampOn ? 7 : 0;
     lamp.intensity = first ? lampTarget : lamp.intensity + (lampTarget - lamp.intensity) * 0.15;
     lamp2.intensity = lamp.intensity * 0.8;
-    porch.intensity = (lampTarget / 5) * 3;
+    porch.intensity = lampOn ? 4 : 0;
     first = false;
 
     // 空の色（背景と霧を同じ色にすると、遠くが空に溶け込む）

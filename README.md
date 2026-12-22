@@ -49,3 +49,23 @@ npm run dev:phone  # 同じWi-FiのスマホでもURLを開ける
 - 床のおもちゃ（ボール・穴あきボール・ネズミ・毛糸玉・ねこじゃらし）は `src/toys.js`。ボールは転がり、ネズミはすべり、壁や家具に当たると跳ね返る。毛糸玉とねこじゃらしはプログラムで作っている（ねこじゃらしの糸は、点をつないだひもの計算で揺れる）。
 - 猫の遊び方（近づく → 身を低くして狙う → 飛びかかる → 前足で叩く → 追いかける）は `src/catPlay.js`。
 - 「遊ぶ」ボタンを押すと、画面をなぞってねこじゃらしを振れる（`src/wandPlay.js`）。房をつかまえると、なつき度が少し上がる。
+
+## 猫の行動のしくみ
+
+- `src/cat.js` … 体。姿勢の移り変わり、向き変え、ジャンプ（高さと距離から放物線を計算する）、視線。
+- `src/catBrain.js` … 何をするかを決めて、歩く・跳ぶ・よける。
+- `src/catMind.js` … 気分（眠い・空腹・のど・遊びたい・かまってほしい等）と記憶。最近した行動は選ばれにくいので、同じことをくり返さない。
+- `src/navigate.js` … 家具をよける道さがし（A*）。
+- `src/herd.js` … 猫の出入り（1〜6匹、1匹のことがいちばん多い）。塀を越えて、子猫は塀の穴から来る。
+- `src/social.js` … 猫どうしの関わり（鼻であいさつ・なめ合い・追いかけっこ・にらみ合い）と仲のよさ。
+- `src/catLooks.js` … 遊びに来る12匹の柄・体格・性格。
+- 毛柄と体型の作り直し：`python tools/prep-coats.py`、`bash tools/prep-cats.sh`
+
+### 参考にした資料
+
+- 一日の活動の山（朝と夕方）: https://pmc.ncbi.nlm.nih.gov/articles/PMC9494968
+- 行動ごとの時間の割合: https://pmc.ncbi.nlm.nih.gov/articles/PMC10814636
+- 猫どうしの遊び: https://www.frontiersin.org/articles/10.3389/fvets.2021.712310/full
+- 狩りの順番: https://www.petmd.com/cat/behavior/understanding-cats-predatory-sequence
+- ゆっくりまばたき: https://ui.adsabs.harvard.edu/abs/2020NatSR..1016503H
+- ジャンプ: https://peerj.com/articles/8007

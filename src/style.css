@@ -76,7 +76,7 @@ body.filter-natural #scene {
 
 /* ペットカメラ：少し暗く、色が浅く、青っぽい */
 body.filter-petcam #scene {
-  filter: saturate(0.75) contrast(1.08) brightness(0.92) hue-rotate(-6deg);
+  filter: saturate(0.82) contrast(1.02) brightness(1.06) hue-rotate(-5deg);
 }
 body.filter-petcam #noise {
   opacity: 0.18;
@@ -90,16 +90,16 @@ body.filter-petcam #scanlines {
 
 /* 暗視：緑の単色、ノイズ強め */
 body.filter-night #scene {
-  filter: grayscale(1) brightness(0.9) contrast(1.35) sepia(1) hue-rotate(75deg) saturate(2);
+  filter: grayscale(1) brightness(1.1) contrast(1.08) sepia(1) hue-rotate(75deg) saturate(1.8);
 }
 body.filter-night #noise {
-  opacity: 0.35;
+  opacity: 0.2;
 }
 body.filter-night #vignette {
   opacity: 1;
 }
 body.filter-night #scanlines {
-  opacity: 0.6;
+  opacity: 0.45;
 }
 
 /* モノクロ：白黒の防犯カメラ風 */
@@ -121,6 +121,26 @@ body.switching #noise {
   opacity: 0.95;
   transition: none;
   mix-blend-mode: normal;
+}
+
+/* 開いてから猫の準備ができるまで：カメラにつないでいる砂嵐 */
+body.connecting #noise {
+  opacity: 1;
+  transition: none;
+  mix-blend-mode: normal;
+}
+#connecting {
+  position: fixed;
+  inset: 0;
+  display: none;
+  place-items: center;
+  color: #fff;
+  letter-spacing: 0.2em;
+  text-shadow: 0 0 6px #000;
+  pointer-events: none;
+}
+body.connecting #connecting {
+  display: grid;
 }
 
 /* ===== 文字表示（REC・時刻） ===== */

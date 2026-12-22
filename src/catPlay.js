@@ -5,6 +5,8 @@
 //   stalk  … 身を低くして狙う（お尻を振る）。少しずつ忍び寄ることもある
 //   pounce … 飛びかかる
 //   swat   … 前足で叩く・押さえる
+//   bat    … 宙でゆれる房に、後ろ足で立ち上がって前足をのばす
+//   leap   … もっと高い房に、ジャンプして飛びつく
 //   rest   … ひと息ついて、おもちゃを目で追う
 // ひとりで遊ぶときは、何回か飛びかかったら満足して終わる
 // 「遊ぶ」ボタンのねこじゃらしで遊ぶときは、飽きるまで続ける（飽きたら座って眺める）
@@ -12,10 +14,14 @@
 // 猫の体を動かすのは catBrain.js と同じやり方（brain.speed / brain.turnRate を決めて、位置を進める）
 
 import * as THREE from 'three';
+import { angleDiff } from './catBrain.js';
 
 const REACH = 0.27; // 体の中心から前足が届く距離（m）
 const HIT_RANGE = 0.17; // 前足の先からこの距離にあれば当たる
-const LOW = 0.26; // これより高いところにある房には前足が届かない
+const LOW = 0.24; // これより高い房は、立ち上がるか飛びつかないと届かない
+const STAND_REACH = 0.47; // 後ろ足で立ったときの前足の高さ（大人の猫）
+const LEAP_MAX = 0.62; // 飛びつくときに足が床を離れる高さの上限
+const BAT = { hits: [0.7, 1.15, 1.6, 2.05], end: 2.35 }; // 立ち上がって叩く瞬間（秒）
 
 // 遊びの動き（クリップ）ごとの、前足が当たる瞬間（秒）と叩く向き
 //   side … 体の正面からどちらへ払うか（プラスが猫の左）
@@ -48,7 +54,7 @@ export class CatPlay {
   // ひとりで遊び始める：近くのおもちゃほど選ばれやすい。遊べるおもちゃがなければ false
   start() {
     const pos = this.cat.root.position;
-    const cands = this.toys.list.filter((t) => !t.held && this.#approachPoint(t, 0.6));
+    const cands = this.toys.list.filter((t) => !t.held && !this.brain.toyTaken?.(t) && this.#approachPoint(t, 0.6));
     if (!cands.length) return false;
     const w = cands.map((t) => 1 / (0.4 + t.pos.distanceTo(pos)));
     let r = Math.random() * w.reduce((s, x) => s + x, 0);
@@ -70,8 +76,10 @@ export class CatPlay {
 
   #begin() {
     this.active = true;
-    this.path = [];
-    this.replan = 0;
+    this.brain.path = [];
+    this.brain.replan = 0;
+    this.toyLast = null;
+    this.toyVel = null;
     this.#set('go');
   }
 
@@ -120,8 +128,13 @@ export class CatPlay {
       else if (onFloor && this.toy.kind === 'wand' && r < 0.55) clip = 'Attack_Series';
       this.clip = clip;
       cat.strike(clip, 'alert');
+    } else if (phase === 'leap') {
+      this.#startLeap();
+    } else if (phase === 'bat') {
+      this.clip = 'SharpenClaws_Vert'; // 立ち上がって前足を伸ばす動き（爪とぎと同じ形）
+      cat.strike(this.clip, 'alert');
     } else if (phase === 'rest') {
-      this.wait = this.toy.speed > 0.3 ? rand(0.2, 0.7) : rand(0.6, 1.8);
+      this.wait = this.toy.speed > 0.3 ? rand(0.1, 0.6) : rand(0.5, 1.6);
       cat.setPose('alert');
     } else if (phase === 'bored') {
       cat.setPose('sit');
@@ -163,59 +176,85 @@ export class CatPlay {
     return this.toy.pos.y < LOW && !!this.#approachPoint(this.toy, REACH);
   }
 
-  // target へ向かって進む（障害物があれば中継点を通る）。着いたら true
   #moveTo(dt, target, speed) {
-    const b = this.brain;
-    const root = this.cat.root;
-    if (!this.cat.canMove) {
-      b.speed = 0;
-      b.turnRate = 0;
-      return false;
-    }
-    this.replan -= dt;
-    if (this.replan <= 0 || !this.path.length) {
-      this.path = b.route(root.position.clone(), target, 'inside');
-      this.replan = 0.4;
-    }
-    let next = this.path[0];
-    if (this.path.length > 1 && root.position.distanceTo(next) < 0.12) {
-      this.path.shift();
-      next = this.path[0];
-    }
-    const dx = next.x - root.position.x;
-    const dz = next.z - root.position.z;
-    const dist = Math.hypot(dx, dz);
-    if (this.path.length === 1 && dist < 0.06) {
-      b.speed += (0 - b.speed) * Math.min(1, dt * 8);
-      return true;
-    }
-    const err = Math.abs(b.steer(dt, Math.atan2(dx, dz), speed > 0.6 ? 3.4 : 2.3));
-    // 大きく向きがずれていたら速さを落として曲がる（走っているときは弧を描く）
-    let want = err < 0.5 ? speed : err < 1.4 ? speed * 0.5 : speed > 0.6 ? speed * 0.25 : 0;
-    // 目的地の手前で減速する
-    if (this.path.length === 1) want = Math.min(want, 0.25 + dist * 2.2);
-    b.speed += (want - b.speed) * Math.min(1, dt * 4);
-    const step = Math.min(dist, b.speed * dt);
-    root.position.x += Math.sin(root.rotation.y) * step;
-    root.position.z += Math.cos(root.rotation.y) * step;
-    return false;
+    return this.brain.moveTo(dt, target, speed);
   }
 
-  // その場で向きを変えるだけ
   #face(dt, angle) {
-    const b = this.brain;
-    b.speed += (0 - b.speed) * Math.min(1, dt * 8);
-    if (!this.cat.canMove) {
-      b.turnRate = 0;
-      return Math.abs(angleDiff(this.cat.root.rotation.y, angle));
-    }
-    return b.steer(dt, angle, 2.4);
+    return this.brain.faceTo(dt, angle);
   }
 
   #idle(dt) {
-    const b = this.brain;
-    b.speed += (0 - b.speed) * Math.min(1, dt * 8);
-    b.turnRate += (0 - b.turnRate) * Math.min(1, dt * 8);
+    this.brain.halt(dt);
+  }
+
+  // ---- 宙にある房 ----
+
+  // 前足（左右どちらか近い方）の位置
+  #paw() {
+    const p = this.toy.pos;
+    const [a, b] = ['foot_fL', 'foot_fR'].map((n) => this.cat.model.getObjectByName(n).getWorldPosition(new THREE.Vector3()));
+    return a.distanceTo(p) < b.distanceTo(p) ? a : b;
+  }
+
+  // 前足が房に届いたか。届いたら、つかむか、はじき飛ばす
+  #touch(range, grabChance) {
+    const toy = this.toy;
+    const paw = this.#paw();
+    // 房は糸の先から下へ17cmほど垂れているので、いちばん近い所で測る
+    const y = THREE.MathUtils.clamp(paw.y, toy.pos.y - 0.17, toy.pos.y);
+    if (Math.hypot(paw.x - toy.pos.x, paw.y - y, paw.z - toy.pos.z) > range) return false;
+    if (Math.random() < grabChance) toy.grab(rand(0.35, 0.9), () => this.#paw());
+    else toy.kick(this.cat.root.rotation.y + rand(-0.9, 0.9), rand(1.2, 2.6));
+    this.interest = Math.min(1, this.interest + 0.05);
+    this.onCatch?.();
+    return true;
+  }
+
+  // 宙の房へ飛びつく：房がこれから動く先を読んで、そこに前足が届くように飛ぶ
+  //   （動きが速いほど読みが外れて、空振りする）
+  #startLeap() {
+    const { cat, toy, brain } = this;
+    const root = cat.root;
+    const reach = STAND_REACH * cat.size;
+    const lead = rand(0.15, 0.42);
+    const aim = toy.pos.clone().addScaledVector(this.toyVel, lead);
+    const dx = aim.x - root.position.x;
+    const dz = aim.z - root.position.z;
+    const dir = Math.atan2(dx, dz);
+    // 山のてっぺん（飛ぶ道のりのまん中）で前足が届くように、着地点を決める
+    let d = THREE.MathUtils.clamp((Math.hypot(dx, dz) - 0.15 * cat.size) * 2, 0, 1.3);
+    let to = this.#ahead(root.position, dir, d);
+    while (d > 0.05 && !brain.isFree(to)) to = this.#ahead(root.position, dir, (d -= 0.08));
+    const strong = cat.look.body === 'fat' ? 0.55 : 1;
+    const rise = THREE.MathUtils.clamp(aim.y - 0.06 - reach, 0.1, LEAP_MAX * strong * (0.5 + 0.5 * cat.size));
+    brain.speed = 0;
+    brain.turnRate = 0;
+    cat.jump(to.setY(root.position.y), { apex: root.position.y + rise + rand(-0.03, 0.05), grab: () => this.#touch(0.14, 0.5) });
+  }
+
+  // 宙の房を追いかける
+  #chaseAir(dt, rel) {
+    const { cat, toy } = this;
+    const reach = STAND_REACH * cat.size;
+    const over = toy.pos.y - 0.1 - reach; // 立ち上がっても足りない高さ
+    const spot = this.#approachPoint(toy, 0.27 * cat.size);
+    const tooHigh = over > LEAP_MAX;
+    if (!spot || tooHigh) {
+      // 高すぎる・家具の上：見上げてうろうろする
+      this.#face(dt, rel.want);
+      if (this.goTime > 4) this.#set('rest');
+      return;
+    }
+    const ready = Math.abs(rel.err) < 0.35 && cat.canMove;
+    // 少し離れた所から、狙いをつけて飛びつく
+    if (ready && rel.dist > 0.45 && rel.dist < 0.85 && over > -0.25 && Math.random() < dt * 1.3) return this.#set(Math.random() < 0.4 ? 'stalk' : 'leap');
+    if (rel.dist < 0.27 * cat.size + 0.13) {
+      if (!ready) return void this.#face(dt, rel.want);
+      return this.#set(over > 0 || Math.random() < 0.35 ? 'leap' : 'bat');
+    }
+    // 房の速さに合わせて、歩く・小走り・走る
+    this.#moveTo(dt, spot, THREE.MathUtils.clamp(toy.speed * 0.9 + rel.dist * 0.7, 0.45, 1.8));
   }
 
   // 前足が当たる瞬間：届いていれば、叩いて飛ばす（または押さえる）
@@ -253,6 +292,11 @@ export class CatPlay {
     const toy = this.toy;
     this.t += dt;
     b.watch = toy.pos;
+    // 房の動く向きと速さ（少しならす）
+    this.toyLast ??= toy.pos.clone();
+    this.toyVel ??= new THREE.Vector3();
+    this.toyVel.lerp(toy.pos.clone().sub(this.toyLast).divideScalar(Math.max(dt, 1e-3)), Math.min(1, dt * 8));
+    this.toyLast.copy(toy.pos);
     const rel = this.#rel();
 
     // 終わりの判定
@@ -271,6 +315,7 @@ export class CatPlay {
     switch (this.phase) {
       case 'go': {
         this.goTime += dt;
+        if (toy.held && toy.pos.y > LOW) return this.#chaseAir(dt, rel);
         if (!this.#reachable()) {
           // 届かない（高すぎる・家具の上）：近くで見上げて待つ
           this.#face(dt, rel.want);
@@ -312,7 +357,7 @@ export class CatPlay {
         // 狙っている最中におもちゃが遠くへ行ったら、立って追いかける
         if (toy.speed > 0.6 && rel.dist > 1.1) return this.#set('go');
         const err = Math.abs(rel.err);
-        if (rel.dist > 0.95 && err < 0.4 && cat.canMove) {
+        if (rel.dist > 0.95 && err < 0.4 && cat.canMove && !(toy.held && toy.pos.y > LOW)) {
           this.#moveTo(dt, toy.pos.clone().setY(0), 0.16); // じりじり忍び寄る
         } else {
           this.#face(dt, rel.want);
@@ -320,6 +365,7 @@ export class CatPlay {
         // ねこじゃらしが動いた瞬間や、狙いが定まったら飛びかかる
         const tempt = this.wandMode && toy.speed > 0.3 && this.t > 0.5;
         if ((this.t > this.wait || tempt) && err < 0.3 && cat.canMove) {
+          if (toy.held && toy.pos.y > LOW) return this.#set(rel.dist < 0.95 ? 'leap' : 'go');
           if (rel.dist < REACH + 0.08) return this.#set('swat');
           if (rel.dist < 1.05 && toy.pos.y < LOW) return this.#set('pounce');
         }
@@ -339,6 +385,25 @@ export class CatPlay {
         this.#strikeUpdate();
         return;
       }
+
+      case 'leap':
+        this.#idle(dt);
+        if (!cat.jumping) this.#set('rest'); // 着地した
+        return;
+
+      case 'bat':
+        this.#idle(dt);
+        if (cat.clipName !== this.clip) return this.#set('rest');
+        while (this.hitIndex < BAT.hits.length && cat.clipTime >= BAT.hits[this.hitIndex]) {
+          this.#touch(0.16, 0.25);
+          this.hitIndex++;
+        }
+        // 房が離れたら、前足を下ろして追いかける
+        if (cat.clipTime > BAT.end || (cat.clipTime > 0.9 && rel.dist > 0.6)) {
+          cat.strike('JumpUp1_end_IP', 'alert');
+          this.#set('rest');
+        }
+        return;
 
       case 'swat':
         this.#idle(dt);
@@ -374,9 +439,4 @@ export class CatPlay {
     if (!this.wandMode) this.energy--;
     this.#set('rest');
   }
-}
-
-// 角度の差を -π〜π にそろえる
-function angleDiff(a, b) {
-  return Math.atan2(Math.sin(b - a), Math.cos(b - a));
 }

@@ -14,7 +14,9 @@ const NEAR_SIZE = 0.028;
 const STROKE_PX = 140; // 猫の上をこれだけ(px)なぞると「1回撫でた」
 const STROKE_HOLD = 0.5; // なぞる手を止めてから、撫でるのをやめたと判断するまでの秒数
 
-export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas, isCatOnScreen, sound, debug = false }) {
+export function setupInteraction({ herd, bond, camera, rig, scene, canvas, isCatOnScreen, sound, debug = false }) {
+  const { cat, brain } = herd.home; // この家の猫（おやつを食べるのはこの猫）
+  let petted = null; // 今撫でている猫
   const callBtn = document.getElementById('call-btn');
   const treatBtn = document.getElementById('treat-btn');
   const toastEl = document.getElementById('toast');
@@ -43,8 +45,20 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
 
   // ---- 呼ぶ ----
   callBtn.addEventListener('click', () => {
-    const result = brain.call(rig.spot);
-    if (result === 'come') sound.meow('mew', 0.4); // 「にゃ」と返事をしてから来る
+    let result = brain.call(rig.spot);
+    if (result === 'come') sound.meow(herd.home, 'mew', 0.4); // 「にゃ」と返事をしてから来る
+    // 遊びに来ている人なつこい猫も、つられて来ることがある（少しずれた場所に座る）
+    let side = 1;
+    for (const one of herd.cats) {
+      if (one === herd.home || !one.started || Math.random() > 0.2 + 0.6 * one.look.social) continue;
+      const spot = rig.spot;
+      const shift = new THREE.Vector3(Math.cos(spot.face), 0, -Math.sin(spot.face)).multiplyScalar(0.5 * side);
+      spot.pos = spot.pos.clone().add(shift);
+      spot.near = spot.near.clone().add(shift);
+      spot.touch = false;
+      side = side > 0 ? -side : -side + 1;
+      if (rig.isOpen(spot.pos) && one.brain.call(spot) === 'come') result = 'come';
+    }
     toast(
       {
         come: 'こっちに来るみたい',
@@ -77,7 +91,7 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
     bowlTimer = 120; // 2分たっても食べに来なければ片づける
     eatTime = 0;
     gain(bond.treated());
-    sound.meow('meow', 0.6); // おやつに気づいて鳴く
+    sound.meow(herd.home, 'meow', 0.6); // おやつに気づいて鳴く
     refreshTreatBtn();
     toast('おやつを置いた');
   });
@@ -91,19 +105,27 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
   setInterval(refreshTreatBtn, 1000);
 
   // ---- 猫からの知らせ ----
-  brain.onEvent = (name) => {
+  herd.onEvent = (one, name) => {
+    const own = one === herd.home;
     if (name === 'arrived') {
-      gain(bond.add(1));
-      if (Math.random() < 0.6) sound.meow('mew', 0.3); // 着いたら「にゃ」とあいさつ
-      floatHeartOverCat();
+      if (own) gain(bond.add(1));
+      if (Math.random() < 0.6) sound.meow(one, 'mew', 0.3); // 着いたら「にゃ」とあいさつ
+      floatHeartOver(one.cat);
     } else if (name === 'ate') {
       bowlTimer = 3; // 空のお皿は少ししてから片づける
-      floatHeartOverCat();
+      floatHeartOver(one.cat);
       toast('おいしかったみたい');
     } else if (name === 'enough') {
       toast('もう満足したみたい');
+    } else if (name === 'poke') {
+      // カメラをつついた
+      rig.bump();
+      sound.tap();
+      if (own) gain(bond.stroke());
+      if (Math.random() < 0.35) floatHeartOver(one.cat);
     }
   };
+  herd.onVisit = (look, what) => toast(what === 'come' ? `${look.name}が遊びに来た` : `${look.name}が帰っていった`);
 
   // ---- 撫でる（猫の上をなぞる） ----
   // 「遊ぶ」でねこじゃらしを持っているあいだは、なぞる操作をそちらに使うので撫でられない
@@ -126,10 +148,12 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
     const moved = Math.hypot(e.clientX - ptr.x, e.clientY - ptr.y);
     ptr.x = e.clientX;
     ptr.y = e.clientY;
-    if (!catIsNear() || !hitCat(e.clientX, e.clientY)) return;
+    const one = catUnder(e.clientX, e.clientY);
+    if (!one) return;
+    petted = one;
     ptr.lastStroke = now;
     ptr.dist += moved;
-    if (ptr.dist >= STROKE_PX && brain.petting) {
+    if (ptr.dist >= STROKE_PX && petted.brain.petting) {
       ptr.dist = 0;
       floatHeart(e.clientX, e.clientY);
       gain(bond.stroke());
@@ -147,27 +171,34 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
   }
 
   // 猫の体（半径15cm）が画面で何pxに映るか
-  function bodyPx() {
+  function bodyPx(cat) {
     const dist = cat.bones.head.getWorldPosition(tmp).distanceTo(camera.position);
     const pxPerMeter = canvas.clientHeight / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / dist;
     return 0.15 * pxPerMeter;
   }
 
   // 猫がカメラの近くにいて、画面に映っているか
-  function catIsNear() {
+  function catIsNear(cat) {
     if (!cat.ready) return false;
-    return bodyPx() >= NEAR_SIZE * Math.min(canvas.clientWidth, canvas.clientHeight) && isCatOnScreen();
+    return bodyPx(cat) >= NEAR_SIZE * Math.min(canvas.clientWidth, canvas.clientHeight) && isCatOnScreen(cat);
+  }
+
+  // その点に映っている、撫でられるほど近い猫（重なっていたら手前の猫）
+  function catUnder(x, y) {
+    return herd.cats
+      .filter((c) => c.started && catIsNear(c.cat) && hitCat(c.cat, x, y))
+      .sort((a, b) => a.cat.root.position.distanceTo(camera.position) - b.cat.root.position.distanceTo(camera.position))[0];
   }
 
   // 画面上のその点が猫の体の上か（頭からしっぽの付け根までの線の近く）
-  function hitCat(x, y) {
+  function hitCat(cat, x, y) {
     const a = toScreen(cat.bones.head);
     const b = toScreen(cat.bones.tail_01);
     const len = Math.hypot(b.x - a.x, b.y - a.y);
     const t = THREE.MathUtils.clamp(((x - a.x) * (b.x - a.x) + (y - a.y) * (b.y - a.y)) / (len * len || 1), 0, 1);
     const d = Math.hypot(x - (a.x + (b.x - a.x) * t), y - (a.y + (b.y - a.y) * t));
     // こちらを向いていると頭としっぽが重なって線が短くなるので、体の大きさでも判定する
-    return d < Math.max(len * 0.35, bodyPx() * 1.3, 24);
+    return d < Math.max(len * 0.35, bodyPx(cat) * 1.3, 24);
   }
 
   // ---- ハートがふわっと浮かぶ ----
@@ -180,8 +211,8 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 1300);
   }
-  function floatHeartOverCat() {
-    if (!cat.ready || !isCatOnScreen()) return;
+  function floatHeartOver(cat) {
+    if (!cat.ready || !isCatOnScreen(cat)) return;
     const p = toScreen(cat.bones.head);
     floatHeart(p.x, p.y - 20);
   }
@@ -192,11 +223,16 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
 
     // なぞっている間は「撫でられている」、手を止めたら終わり
     const stroking = ptr.down && now - ptr.lastStroke < STROKE_HOLD;
-    if (stroking && !brain.petting) brain.setPetting(true);
-    if (!stroking && brain.petting) brain.setPetting(false);
+    if (petted) {
+      if (stroking && !petted.brain.petting) petted.brain.setPetting(true);
+      if (!stroking) {
+        petted.brain.setPetting(false);
+        petted = null;
+      }
+    }
 
     // 撫でられそうなときだけ、やり方を小さく表示する
-    if (petEnabled) hintEl.classList.toggle('visible', !brain.petting && brain.canPet && catIsNear());
+    if (petEnabled) hintEl.classList.toggle('visible', !petted && herd.cats.some((c) => c.started && c.brain.canPet && catIsNear(c.cat)));
 
     // おやつ：食べている間、粒が1つずつ減っていく
     if (bowl.visible) {
@@ -213,8 +249,6 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
         brain.goingForTreat = false;
       }
     }
-
-    cat.fondness = bond.ratio;
   }
 
   return {

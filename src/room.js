@@ -167,7 +167,7 @@ export function createRoom() {
     // 猫が歩ける範囲（部屋の中）
     bounds: { minX: ROOM.x0 + 0.3, maxX: ROOM.x1 - 0.3, minZ: ROOM.z0 + 0.3, maxZ: ROOM.z1 - 0.3 },
     // 猫が入れない場所（箱）
-    obstacles: [{ minX: BOX.x - 0.47, maxX: BOX.x + 0.47, minZ: BOX.z - 0.46, maxZ: BOX.z + 0.46 }],
+    obstacles: [{ minX: BOX.x - 0.47, maxX: BOX.x + 0.47, minZ: BOX.z - 0.46, maxZ: BOX.z + 0.46, h: 0.3 }],
     // 猫が飛び乗れる場所（書き方は furniture.js の説明を参照）
     // 段ボール箱：手前から中へ飛び込み、中で座ったり丸まって寝たりする
     perches: [

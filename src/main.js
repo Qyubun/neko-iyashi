@@ -7,8 +7,8 @@ import { createRoom, DOOR_PATH } from './room.js';
 import { createGarden } from './garden.js';
 import { createFurniture } from './furniture.js';
 import { createToys } from './toys.js';
-import { Cat } from './cat.js';
-import { CatBrain } from './catBrain.js';
+import { Herd } from './herd.js';
+import { NavGrid } from './navigate.js';
 import { CameraRig } from './cameras.js';
 import { createDaylight } from './daylight.js';
 import { getNow, getHour } from './gameTime.js';
@@ -26,7 +26,15 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap; // 影の輪郭をやわらかく
 renderer.toneMapping = THREE.ACESFilmicToneMapping; // 明るさを映像っぽく整える
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.2;
+
+// スマホなどで描画の接続が切れて復帰したときは、絵が真っ黒になることがあるので読み直す（くり返しは防ぐ）
+canvas.addEventListener('webglcontextrestored', () => {
+  const last = Number(sessionStorage.getItem('neko-iyashi.reload') ?? 0);
+  if (Date.now() - last < 60000) return;
+  sessionStorage.setItem('neko-iyashi.reload', Date.now());
+  location.reload();
+});
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#1a1a1a');
@@ -43,46 +51,45 @@ const daylight = createDaylight(scene);
 // 猫が知っておく世界：部屋と庭それぞれの歩ける範囲・障害物と、窓の通り道
 const world = {
   inside: { bounds: room.bounds, obstacles: [...room.obstacles, ...furniture.obstacles], spots: furniture.spots },
-  garden: { bounds: garden.bounds, obstacles: garden.obstacles, spots: garden.spots },
+  garden: { bounds: garden.bounds, obstacles: garden.obstacles, spots: garden.spots, groundY: garden.groundY },
   door: DOOR_PATH,
   // 猫が飛び乗れる場所（箱・家具・猫グッズ・縁側・塀の上）
   perches: [...room.perches, ...furniture.perches, ...garden.perches],
 };
 
+for (const zone of [world.inside, world.garden]) zone.nav = new NavGrid(zone.bounds, zone.obstacles); // 道さがしの地図
+
 // 床のおもちゃ（ボール・ネズミ・毛糸玉・ねこじゃらし）。壁と家具に当たると跳ね返る
 const toys = createToys(world.inside.obstacles);
 scene.add(toys.group);
 
-// ---- 猫 ----
-const cat = new Cat();
-cat.root.position.set(0.2, 0, 0.6);
-cat.root.rotation.y = -2.4;
-scene.add(cat.root);
-
 const bond = new Bond(); // なつき度（この端末に保存）
-// rig（カメラ）はこの下で作るので、猫が来る場所は呼ばれたときに調べる
-const brain = new CatBrain(cat, world, () => getHour(), {
-  getAffection: () => bond.ratio,
-  getCallSpot: () => rig.spot,
-  toys,
-});
-// 夜に開いたら、最初から寝ていることが多い
-if (Math.random() < brain.sleepiness()) brain.startAsleep();
-else brain.enter('idle');
 
 // ---- カメラ（ボタンで切り替え） ----
 const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 30);
-const rig = new CameraRig(camera);
+const rig = new CameraRig(camera, (p) => {
+  const w = p.z < -2.07 ? world.garden : world.inside;
+  const b = w.bounds;
+  return p.x > b.minX && p.x < b.maxX && p.z > b.minZ && p.z < b.maxZ && w.nav.open(p.x, p.z, 0.14);
+});
 showCamera(rig.current, false);
 document.getElementById('camera-btn').addEventListener('click', () => {
   rig.next();
   showCamera(rig.current);
 });
 
+// ---- 猫たち（この家の猫と、遊びに来る猫） ----
+// 猫の準備ができるまでは砂嵐を出しておき、つながったときには、もう普段どおり過ごしている
+const herd = new Herd({ scene, world, toys, getHour, bond, getCamera: () => rig.spot });
+const { cat, brain } = herd.home;
+setTimeout(() => document.body.classList.remove('connecting'), 15000); // 読み込めなくても部屋は見せる
+
 // 赤外線ライト：暗視のときだけカメラの位置から部屋を照らす
 // （本物のペットカメラも、暗いときは目に見えない赤外線で照らして映している）
-const irLight = new THREE.PointLight('#ffffff', 0, 9, 1.2);
+const irLight = new THREE.PointLight('#ffffff', 0, 9, 0.7);
 scene.add(irLight);
+const irFill = new THREE.AmbientLight('#ffffff', 0); // 暗視のとき、影の中もうっすら見せる光
+scene.add(irFill);
 
 // 猫が今のカメラに映っているか（映っていなければ、どこにいるかを表示する）
 const frustum = new THREE.Frustum();
@@ -90,8 +97,8 @@ const projScreen = new THREE.Matrix4();
 const catPoint = new THREE.Vector3();
 const raycaster = new THREE.Raycaster();
 const wallMeshes = room.group.children.filter((m) => m.isMesh);
-function isCatOnScreen() {
-  catPoint.copy(cat.root.position);
+function isCatOnScreen(who = cat) {
+  catPoint.copy(who.root.position);
   catPoint.y += 0.15; // 体の真ん中あたり（家具や塀の上にいるときはその高さ）
   projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   frustum.setFromProjectionMatrix(projScreen);
@@ -124,8 +131,9 @@ everySecond();
 setInterval(everySecond, 1000);
 
 // ---- 音（右上のボタンでオン・オフ） ----
-const sound = new SoundSystem({ cat, brain, camera, getHour });
-cat.onClip = (name) => sound.onClip(name); // 鳴く動き・着地の動きに合わせて音を出す
+const sound = new SoundSystem({ herd, camera, getHour });
+herd.onHiss = (c) => sound.hiss(c);
+herd.onClip = (one, name) => sound.onClip(one, name); // 鳴く動き・着地の動きに合わせて音を出す
 const soundBtn = document.getElementById('sound-btn');
 const showSound = () => {
   soundBtn.classList.toggle('on', sound.enabled);
@@ -139,11 +147,11 @@ showSound();
 
 // ---- 触れ合い（呼ぶ・おやつ・撫でる） ----
 const debug = new URLSearchParams(location.search).has('debug');
-const interaction = setupInteraction({ cat, brain, bond, camera, rig, scene, canvas, isCatOnScreen, sound, debug });
+const interaction = setupInteraction({ herd, bond, camera, rig, scene, canvas, isCatOnScreen, sound, debug });
 
 // ---- 遊ぶ（画面をなぞって、ねこじゃらしを振る） ----
 const wandPlay = setupWandPlay({
-  canvas, camera, rig, toys, brain, bond,
+  canvas, camera, rig, toys, herd, bond,
   toast: interaction.toast,
   setPetting: interaction.setPetting,
   onBond: interaction.gain,
@@ -154,33 +162,44 @@ if (debug) {
   const el = document.createElement('div');
   el.style.cssText = 'position:fixed;top:50px;left:16px;color:#0f0;font:12px monospace;z-index:9';
   document.body.appendChild(el);
-  brain.onChange = () => (el.textContent = `状態: ${brain.label}`);
-  brain.onChange();
-  window.__neko = { cat, brain, camera, rig, daylight, world, bond, interaction, sound, scene, furniture, toys, wandPlay, THREE }; // ブラウザの開発ツールから触れるように
+  el.style.whiteSpace = 'pre';
+  setInterval(() => (el.textContent = herd.cats.map((c) => `${c.look.name}: ${c.brain.label}`).join('\n')), 300);
+  window.__neko = { herd, cat, brain, camera, rig, daylight, world, bond, interaction, sound, scene, furniture, toys, wandPlay, THREE }; // ブラウザの開発ツールから触れるように
 }
 
 // ---- 毎フレームの処理（1秒に約60回） ----
 const clock = new THREE.Clock();
+let connected = false;
 let simTime = 0; // 確認用に時間を早送りした分も含めた経過時間
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1); // タブを裏にしたあとの大ジャンプを防ぐ
+  if (window.__neko?.paused) return; // 確認用：止めて見たいとき
   frame(dt);
 });
 
 function frame(dt, draw = true) {
   simTime += dt;
   const t = simTime;
-  brain.update(dt);
-  cat.update(dt, t, { walkSpeed: brain.speed, turnRate: brain.turnRate, lookAt: camera.position, watch: brain.watch });
+  herd.update(dt, camera);
+  if (herd.ready && !connected) {
+    connected = true;
+    document.body.classList.remove('connecting');
+  }
+  rig.update(dt);
   toys.update(dt);
   interaction.update(dt);
   wandPlay.update(dt);
   furniture.update(t); // カーテンのゆれなど
   sound.update(dt);
   updateNoise(dt);
-  showCatWhere(isCatOnScreen() ? null : brain.zone);
+  showCatWhere(!herd.ready || herd.cats.some((c) => c.started && isCatOnScreen(c.cat)) ? null : brain.zone);
   irLight.position.copy(camera.position);
-  irLight.intensity = filters.look === 'night' ? 7 : 0;
+  // 暗視は強い赤外線。ふだんも、カメラの小さなライトで猫の顔をほんのり照らす
+  const night = filters.look === 'night';
+  irLight.intensity = night ? 1.7 : 0.9;
+  irFill.intensity = night ? 0.45 : 0;
+  // 猫の毛は赤外線をよく反射するので、暗視では明るく写る
+  for (const { cat } of herd.cats) cat.setGlow(night ? 1.2 : 0.16);
   if (draw) renderer.render(scene, camera);
 }
 

@@ -9,10 +9,12 @@
 // 外から使う窓口（前の仮モデルと同じ）
 //   cat.root            … 部屋に置く本体（位置と向きはここを動かす）
 //   cat.setPose(名前)   … 'stand' 'sit' 'sleep' 'groom' 'sniff' のどれかへ移る
-//   cat.update(dt, t, { walkSpeed, turnRate, lookAt }) … 毎フレーム呼んで体を動かす
-//       walkSpeed：進む速さ  turnRate：回る速さ（プラスで左回り）  lookAt：カメラの位置
+//   cat.update(dt, t, { walkSpeed, turnRate, turnErr, lookAt }) … 毎フレーム呼んで体を動かす
+//       walkSpeed：進む速さ  turnRate：回る速さ（プラスで左回り）
+//       turnErr：向きたい方向まであと何ラジアンか（この大きさで動きを変える）  lookAt：カメラの位置
 //   cat.canMove         … 今すぐ歩き出せるか（座っているときは立ち上がるまで false）
-//   cat.jump(着地点, { up, clear }) … その点へジャンプする（cat.jumping が false に戻ったら着地済み）
+//   cat.jump(着地点, { clear, hits, grab }) … その点へジャンプする（cat.jumping が false に戻ったら着地済み）
+//   new Cat(look)       … look で体型・毛柄・大きさを選ぶ（catLooks.js の一覧）
 //   cat.setCaress(true/false) … 撫でられている／撫でるのをやめた（撫でられたときの動きに切り替える）
 //   cat.attend(秒)      … しばらくカメラ（＝見ている人）の方をじっと見る
 //   cat.fondness        … なつき度（0〜1）。大きいほどよくこちらを見て、ゆっくりまばたきをする
@@ -24,56 +26,78 @@
 // 猫の正面は +z 方向。単位はメートル
 
 import * as THREE from 'three';
-import { loadCatModel } from './catModel.js';
+import { loadCat } from './catModel.js';
+
+const GRAVITY = 9.8;
 
 const SCALE = 0.95; // モデルの大きさ（1でおよそ体長45cm・しっぽ込み78cm）
-// 足の動きを等速で再生したときに進む速さ(m/秒)。前足が床についている間の動きから測った値
+// 足の動きを等速で再生したときに進む速さ(m/秒)。前足が床についている間の動きから測った値（体の大きさを掛けて使う）
 const NATURAL_SPEED = {
-  Walk_F_IP: 0.36 * SCALE,
-  Trot_F_IP: 0.93 * SCALE, // 小走り
-  Run_F_IP: 1.9 * SCALE, // 走る
-  Crouch_F_IP: 0.2 * SCALE, // 身を低くして忍び寄る
+  Walk_F_IP: 0.36,
+  Trot_F_IP: 0.93, // 小走り
+  Run_F_IP: 1.9, // 走る
+  Crouch_F_IP: 0.2, // 身を低くして忍び寄る
 };
 const FADE = 0.35; // クリップを切り替えるときに混ぜる時間（秒）
 
 // 姿勢ごとの「プログラム」
 //   enter：その姿勢になるときに1回ずつ流すクリップ
 //   loop ：その姿勢のあいだ、重みつきで選んでくり返すクリップ
-//   exit ：その姿勢をやめるときに流すクリップ（立った姿勢に戻る）
-// 寝る姿勢は2種類（横向きに丸まる／香箱座り）からランダムに選ぶ
+//   exit ：その姿勢をやめるときに流すクリップ
+//   base ：体の形（立つ・座る・香箱座り・横向き）。形が変わるときだけ、つなぎの動きを入れる
+//   asleep：眠っているか（寝入る動きと、目を覚ます動きが入る）
+const SLEEP_BELLY = { base: 'belly', asleep: true, loop: { Lie_belly_sleep: 1 } };
+const SLEEP_SIDE = { base: 'side', asleep: true, loop: { Lie_side_sleep: 1 } };
 const PROGRAMS = {
   stand: {
     // Idle_3は鳴く、Idle_4は伸び、Scratchingは後ろ足で耳をかく
-    loop: { Idle_8: 5, Idle_1: 3, Idle_3: 1.5, Idle_2: 2, Idle_4: 0.6, Scratching: 0.4 },
+    loop: { Idle_8: 5, Idle_1: 4, Idle_3: 0.8, Idle_2: 2, Idle_4: 0.6, Scratching: 0.4 },
   },
-  sit: {
-    enter: ['Sit_start'],
-    // 1:じっと座る 2:あたりを見回す 3:胸の毛づくろい 4:前足をなめる
-    loop: { Sit_loop_1: 4, Sit_loop_2: 2, Sit_loop_3: 1, Sit_loop_4: 1 },
-    exit: ['Sit_end'],
-  },
-  sleep: [
-    {
-      enter: ['Lie_side_start', 'Lie_side_sleep_start'],
-      loop: { Lie_side_sleep: 1 },
-      exit: ['Lie_side_sleep_end', 'Lie_side_end', 'Idle_4'], // 起きたら伸びをする
-    },
-    {
-      enter: ['Lie_belly_start', 'Lie_belly_sleep_start'],
-      loop: { Lie_belly_sleep: 1 },
-      exit: ['Lie_belly_sleep_end', 'Lie_belly_end', 'Idle_4'],
-    },
+  // 1:じっと座る 2:あたりを見回す 3:胸の毛づくろい 4:前足をなめる
+  sit: { base: 'sit', loop: { Sit_loop_1: 4, Sit_loop_2: 3, Sit_loop_3: 0.6, Sit_loop_4: 0.6 } },
+  // 座ったまま毛づくろいを続ける（ほかの猫をなめてあげるときにも使う）
+  lick: { base: 'sit', loop: { Sit_loop_3: 2, Sit_loop_4: 2 } },
+  sleep: [SLEEP_SIDE, SLEEP_BELLY],
+  // 起きたまま横になってくつろぐ
+  lie: [
+    { base: 'belly', loop: { Lie_belly_loop_1: 3, Lie_belly_loop_2: 2, Lie_belly_loop_3: 1 } },
+    { base: 'side', loop: { Lie_side_loop_1: 3, Lie_side_loop_2: 2 } },
   ],
-  groom: { loop: { Lick: 3, Scratching: 1 } }, // 座って足をなめる／後ろ足で耳をかく
+  groom: { loop: { Lick: 3, Scratching: 0.6 } }, // 足を上げておしりや後ろ足をなめる／後ろ足で耳をかく
   sniff: { loop: { Idle_5: 3, Idle_7: 2, Idle_6: 1 } }, // 地面のにおいを嗅ぐ
   eat: { enter: ['EatDrink_start'], loop: { Eating: 1 }, exit: ['EatDrink_end'] }, // かがんで食べる
   drink: { enter: ['EatDrink_start'], loop: { Drinking: 1 }, exit: ['EatDrink_end'] }, // かがんで水を飲む
   scratch: { loop: { SharpenClaws_Vert: 1 } }, // 立ち上がって柱で爪をとぐ
+  rub: { loop: { Caress_idle: 1 } }, // 立ったまま体をすりつける
+  hiss: { enter: ['Combat_start'], loop: { Combat_loop: 1 }, exit: ['Combat_end'] }, // 背中を丸めて威嚇する
   // 遊んでいるとき：立ってじっと獲物（おもちゃ）を見る
   alert: { loop: { Idle_8: 2, Idle_1: 1 } },
   // 身を低くして狙う（お尻を振る動きも入っている）
   crouch: { enter: ['CrouchIdle_start'], loop: { CrouchIdle_loop_1: 2, CrouchIdle_loop_2: 1 }, exit: ['CrouchIdle_end'] },
 };
+const DOWN = { sit: 'Sit_start', belly: 'Lie_belly_start', side: 'Lie_side_start' }; // 立った姿勢から
+const UP = { sit: 'Sit_end', belly: 'Lie_belly_end', side: 'Lie_side_end' }; // 立った姿勢へ
+const SHIFT = {
+  'sit>belly': 'Trans_Sit_LieBelly', 'sit>side': 'Trans_Sit_LieSide', 'belly>sit': 'Trans_LieBelly_Sit', 'side>sit': 'Trans_LieSide_Sit',
+};
+
+// 姿勢 a から b へ移るときに、あいだに流すクリップの列
+//   （座る→伏せる→眠る、のように、いちいち立ち上がらずに移る）
+function transition(a, b) {
+  const list = [];
+  if (a.asleep) list.push(`Lie_${a.base}_sleep_end`);
+  if (a.base !== b.base) {
+    const shift = SHIFT[`${a.base}>${b.base}`];
+    if (shift) list.push(shift);
+    else {
+      if (a.base) list.push(UP[a.base]);
+      if (a.asleep && !b.base) list.push('Idle_4'); // 起きて立ったら、伸びをする
+      if (b.base) list.push(DOWN[b.base]);
+    }
+  }
+  if (b.asleep) list.push(`Lie_${b.base}_sleep_start`);
+  return [...(a.exit ?? []), ...list, ...(b.enter ?? [])];
+}
 
 // 途中で打ち切ってよいクリップ（同じ姿勢のままくり返す動き）
 // これ以外（座り始め・毛づくろいなど）は、最後まで流してから次へ進む
@@ -81,18 +105,21 @@ const INTERRUPTIBLE = new Set([
   'Idle_8', 'Idle_1', 'Idle_3', 'Idle_2', 'Walk_F_IP', 'Turn_L_IP', 'Turn_R_IP',
   'Sit_loop_1', 'Sit_loop_2', 'Sit_loop_3', 'Sit_loop_4',
   'Lie_side_sleep', 'Lie_belly_sleep',
-  'Caress_idle', 'Caress_sit', 'Caress_lie',
+  'Caress_idle', 'Caress_sit', 'Caress_lie', 'Turn180_L_IP', 'Turn180_R_IP', 'Combat_loop',
+  'Lie_belly_loop_1', 'Lie_belly_loop_2', 'Lie_belly_loop_3', 'Lie_side_loop_1', 'Lie_side_loop_2',
   'Trot_F_IP', 'Run_F_IP', 'Crouch_F_IP', 'CrouchTurn_L_IP', 'CrouchTurn_R_IP', 'CrouchIdle_loop_1', 'CrouchIdle_loop_2',
 ]);
 
 // 「カメラの方を見る」をしてよいクリップ（頭を大きく動かす動きでは見ない）
-const CAN_LOOK = new Set(['Idle_8', 'Idle_1', 'Sit_loop_1']);
+const CAN_LOOK = new Set(['Idle_8', 'Idle_1', 'Sit_loop_1', 'Lie_belly_loop_1']);
+// 続けて何度もすると不自然な動き：一度したら、この秒数はしない
+const COOLDOWN = { Idle_3: 45, Idle_4: 70, Scratching: 60, Idle_2: 14, Sit_loop_3: 16, Sit_loop_4: 16 };
 
 // 歩く・その場で向きを変える動き（体の移動に合わせて、こちらで速さを調整するもの）
-const LOCOMOTION = new Set(['Walk_F_IP', 'Trot_F_IP', 'Run_F_IP', 'Turn_L_IP', 'Turn_R_IP', 'Crouch_F_IP', 'CrouchTurn_L_IP', 'CrouchTurn_R_IP']);
+const LOCOMOTION = new Set(['Walk_F_IP', 'Trot_F_IP', 'Run_F_IP', 'Turn_L_IP', 'Turn_R_IP', 'Turn180_L_IP', 'Turn180_R_IP', 'Crouch_F_IP', 'CrouchTurn_L_IP', 'CrouchTurn_R_IP']);
 
 // 遊んでいるとき、おもちゃを目で追ってよいクリップ
-const CAN_WATCH = new Set(['Idle_8', 'Idle_1', 'CrouchIdle_loop_1', 'CrouchIdle_loop_2', 'Crouch_F_IP', 'CrouchTurn_L_IP', 'CrouchTurn_R_IP', 'Walk_F_IP', 'Trot_F_IP', 'Turn_L_IP', 'Turn_R_IP', 'Sit_loop_1']);
+const CAN_WATCH = new Set(['Lie_belly_loop_1', 'Sit_loop_2', 'Sit_loop_3', 'Sit_loop_4', 'Idle_8', 'Idle_1', 'CrouchIdle_loop_1', 'CrouchIdle_loop_2', 'Crouch_F_IP', 'CrouchTurn_L_IP', 'CrouchTurn_R_IP', 'Walk_F_IP', 'Trot_F_IP', 'Turn_L_IP', 'Turn_R_IP', 'Sit_loop_1']);
 
 // 歩ける姿勢（立っている・遊んでいる・身を低くしている）
 const MOVABLE = new Set(['stand', 'alert', 'crouch']);
@@ -115,8 +142,20 @@ function pickWeighted(table) {
 }
 
 export class Cat {
-  constructor() {
+  // look … 見た目（catLooks.js）。{ body: 体型, coat: 毛柄, size: 大きさの倍率 }
+  constructor(look = {}) {
+    this.look = look;
+    this.scale = SCALE * (look.size ?? 1);
+    // 体の大きさの目安（1 がふつうの大人の猫）。子猫は骨格そのものが小さい
+    this.size = this.scale / SCALE * (look.body === 'kitten' ? 0.58 : 1);
+    this.lastPlayed = {}; // クリップごとに、最後に流した時刻
+    this.clock = 0;
+    this.lookYaw = 0; // 今顔が向いている角度（体から見て）
+    this.lookPitch = 0;
+    this.pitch = 0; // ジャンプ中の体の傾き
     this.root = new THREE.Group(); // 床の上の位置と向き
+    this.glow = 0.16;
+    this.furs = [];
     this.poseName = 'stand';
     this.program = PROGRAMS.stand;
     this.queue = []; // これから流すクリップの順番待ち
@@ -147,9 +186,9 @@ export class Cat {
 
   async #load() {
     try {
-      const gltf = await loadCatModel();
+      const gltf = await loadCat(this.look);
       this.model = gltf.scene;
-      this.model.scale.setScalar(SCALE);
+      this.model.scale.setScalar(this.scale);
       this.model.traverse((o) => {
         if (o.isMesh) {
           o.castShadow = true;
@@ -160,7 +199,12 @@ export class Cat {
           o.material.alphaToCoverage = true;
           o.material.side = THREE.FrontSide;
           // 元の色のままだと部屋の明るさでは黒っぽく沈むので、少し明るくする
-          o.material.color.setScalar(1.4);
+          o.material.color.setScalar(this.look.bright ?? 1.45);
+          // 影の側の顔も見えるように、毛の色のままほんの少しだけ自分で光らせる
+          o.material.emissive.set('#ffffff');
+          o.material.emissiveMap = o.material.map;
+          o.material.emissiveIntensity = this.glow;
+          this.furs.push(o.material);
         }
       });
       this.root.add(this.model);
@@ -171,10 +215,28 @@ export class Cat {
       this.mixer = new THREE.AnimationMixer(this.model);
       this.clips = Object.fromEntries(gltf.animations.map((c) => [c.name, c]));
       this.ready = true;
-      this.#playNext();
+      this.#play('Idle_8'); // はじめは静かに立っている
     } catch (e) {
       console.error(e);
     }
+  }
+
+  // 毛の明るさ（暗視モードでは main.js が強くする）
+  setGlow(v) {
+    if (v === this.glow) return;
+    this.glow = v;
+    for (const m of this.furs) m.emissiveIntensity = v;
+  }
+
+  // いなくなるとき：この猫だけが使っていたデータを片づける（形と毛柄は次のために残す）
+  dispose() {
+    this.mixer?.stopAllAction();
+    this.model?.traverse((o) => {
+      if (o.isMesh) {
+        o.material.dispose();
+        o.skeleton?.dispose();
+      }
+    });
   }
 
   // 今すぐ歩き出せるか
@@ -207,18 +269,45 @@ export class Cat {
   }
 
   // 外から呼ぶ：今いる場所から to へジャンプする
-  //   up    … 飛び上がる(true)か、飛び降りる(false)か
-  //   clear … 飛ぶ道すじの山の高さ（箱のふちなどを越えるため）
-  // モデルのジャンプの動きはその場で跳ねるだけなので、体の移動（放物線）はここで計算する
-  jump(to, { up = true, clear = 0.12 } = {}) {
+  //   clear … 着地点より何m高い所を越えたいか（箱のふちなど）
+  //   hits  … 点を渡すと、家具にぶつかるかどうかを答える関数（ぶつからない高さまで山を上げる）
+  //   apex  … 山の高さを直接決めたいとき（ねこじゃらしに飛びつくときなど）
+  //   grab  … 山のてっぺんで1回呼ぶ関数（空中で前足が届いたか調べる）
+  //
+  // 飛び方は毎回「今いる場所」と「着地点」から物理の式で計算する
+  //   山の高さ h まで上がるのに必要な初速は √(2gh)、落ちるのにかかる時間は √(2h/g)
+  //   横の速さは「距離 ÷ 空中にいる時間」。だから高さと距離で、角度も時間も自然に変わる
+  jump(to, { clear = 0.05, hits = null, apex = null, grab = null } = {}) {
     const from = this.root.position.clone();
-    const dh = Math.abs(to.y - from.y);
+    const dh = to.y - from.y;
     const dist = Math.hypot(to.x - from.x, to.z - from.z);
-    // 空中にいる時間：高く・遠くへ飛ぶほど長い（実際の猫は1mでおよそ0.4〜0.5秒）
-    const flight = up ? 0.28 + 0.16 * dh + 0.2 * dist : 0.22 + Math.sqrt((2 * dh) / 9.8) + 0.15 * dist;
-    this.jumpState = { phase: 'crouch', from, to: to.clone(), up, clear, t: 0, flight };
+    const kind = grab ? 'leap' : dh > 0.12 ? 'up' : dh < -0.12 ? 'down' : 'hop';
+    const top = Math.max(from.y, to.y);
+    let peak = apex;
+    if (peak === null) {
+      if (kind === 'up') peak = top + Math.max(0.05, clear * (dh > 0.3 ? 0.5 : 1)) + 0.03 * dist;
+      else if (kind === 'down') peak = top + 0.03 + 0.05 * dist;
+      else peak = top + Math.max(0.05 + 0.1 * dist, clear);
+    }
+    let arc = ballistic(from, to, peak);
+    // 途中で家具にめり込むなら、ぶつからなくなるまで少しずつ高く飛ぶ
+    for (let n = 0; hits && n < 14; n++) {
+      let bad = false;
+      for (let k = 1; k < 12 && !bad; k++) bad = hits(pointAt(from, to, arc, (arc.time * k) / 12), from, to);
+      if (!bad) break;
+      peak += 0.05;
+      arc = ballistic(from, to, peak);
+    }
+    const slope = Math.atan2(arc.vy, arc.vh); // 飛び出す角度
+    // 踏み切り：真上に近いほど立ち上がり、前へ飛ぶほど体を伸ばし、下りるときは前足から
+    const start = kind === 'down' ? ['JumpStart_Down_IP', 0.46] : slope > 1.1 ? ['JumpStart_Up', 0.4] : ['JumpStart_F_IP', 0.36];
+    // 大きく飛ぶときほど、しっかりためてから飛ぶ
+    const effort = arc.vy + arc.vh * 0.5;
+    const rate = kind === 'down' ? 1.15 : THREE.MathUtils.clamp(1.6 - effort * 0.17, 0.75, 1.35);
+    this.jumpState = { phase: 'crouch', kind, from, to: to.clone(), arc, launch: start[1], t: 0, clipAge: 0, grab };
     this.queue = [];
-    this.#play(up ? 'JumpStart_F_IP' : 'JumpStart_Down_IP', { fade: 0.2 });
+    this.caressClip = null;
+    this.#play(start[0], { fade: 0.18, timeScale: rate });
   }
 
   // 外から呼ぶ：撫でられ始めた(true)／撫でるのをやめた(false)
@@ -245,7 +334,7 @@ export class Cat {
   #caressFor() {
     if (this.queue.length || this.jumpState) return null; // 座りかけなど、姿勢が変わる途中は待つ
     if (this.poseName === 'stand') return 'Caress_idle';
-    if (this.poseName === 'sit') return 'Caress_sit';
+    if (this.program.base === 'sit') return 'Caress_sit';
     if (this.poseName === 'sleep' && this.program.loop.Lie_belly_sleep) return 'Caress_lie';
     return null;
   }
@@ -270,14 +359,13 @@ export class Cat {
     // （香箱座りで撫でられていたときは目が覚めているので、「目を覚ます」動きは飛ばす）
     const wasAwakeLie = this.caressClip === 'Caress_lie';
     this.caressClip = null;
-    const next = Array.isArray(PROGRAMS[name])
-      ? PROGRAMS[name][Math.floor(Math.random() * PROGRAMS[name].length)]
-      : PROGRAMS[name];
-    // 今の姿勢の「やめる動き」→ 新しい姿勢の「始める動き」の順に並べる
-    // （まだ始める動きの途中なら、それを流し終えてからやめる）
-    let exit = this.program.exit ?? [];
-    if (wasAwakeLie) exit = exit.filter((n) => n !== 'Lie_belly_sleep_end');
-    this.queue = [...this.queue, ...exit, ...(next.enter ?? [])];
+    let next = PROGRAMS[name];
+    // 何種類かある姿勢（寝る・横になる）は、今の体の形に近いものを優先し、なければランダムに選ぶ
+    if (Array.isArray(next)) next = next.find((p) => p.base === this.program.base) ?? next[Math.floor(Math.random() * next.length)];
+    // （前の姿勢へ移る途中なら、それを流し終えてから移る）
+    let steps = transition(this.program, next);
+    if (wasAwakeLie) steps = steps.filter((n) => n !== 'Lie_belly_sleep_end');
+    this.queue = [...this.queue, ...steps];
     this.poseName = name;
     this.program = next;
     if (this.ready && INTERRUPTIBLE.has(this.actName)) this.#playNext();
@@ -294,16 +382,22 @@ export class Cat {
   // 今の姿勢の loop から1つ選ぶ。こちらを見ている最中は、頭を大きく動かさない静かな動きを選ぶ
   #pickLoop() {
     const loop = this.program.loop;
+    const names = Object.keys(loop);
     if (this.attention > 0) {
       const calm = Object.keys(loop).find((n) => CAN_LOOK.has(n));
       if (calm) return calm;
     }
-    return pickWeighted(loop);
+    // 同じ動きを続けてしない（ほかに選べるものがあれば、直前の動きと、しばらく休ませる動きを外す）
+    const fresh = names.filter((n) => n !== this.actName && this.clock - (this.lastPlayed[n] ?? -999) > (COOLDOWN[n] ?? 0));
+    if (names.length < 3) return pickWeighted(loop);
+    const list = fresh.length ? fresh : names;
+    return pickWeighted(Object.fromEntries(list.map((n) => [n, loop[n]])));
   }
 
   #play(name, { loop = false, timeScale = 1, fade = FADE } = {}) {
     const clip = this.clips[name];
     if (!clip) return;
+    this.lastPlayed[name] = this.clock;
     if (name === this.actName && this.act) {
       // 同じクリップをもう一度：頭から流し直す
       this.act.reset().play();
@@ -324,14 +418,15 @@ export class Cat {
   // ===================== 毎フレームの動き =====================
 
   // watch：遊んでいるとき目で追うもの（おもちゃの位置）。あればカメラよりそちらを見る
-  update(dt, time, { walkSpeed = 0, turnRate = 0, lookAt = null, watch = null } = {}) {
+  update(dt, time, { walkSpeed = 0, turnRate = 0, turnErr = 0, lookAt = null, watch = null } = {}) {
     if (!this.ready) return;
+    this.clock += dt;
 
     // 0. ジャンプ中なら、その動きだけを進める
     if (this.jumpState) this.#updateJump(dt);
 
     // 1. 歩く／その場で向きを変える／止まる（立っているときだけ）
-    if (!this.jumpState && (this.canMove || LOCOMOTION.has(this.actName))) this.#locomotion(walkSpeed, turnRate);
+    if (!this.jumpState && (this.canMove || LOCOMOTION.has(this.actName))) this.#locomotion(walkSpeed, turnRate, turnErr);
 
     // 2. 今のクリップが終わりに近づいたら、次のクリップへ
     if (!LOCOMOTION.has(this.actName) && !this.jumpState) {
@@ -343,7 +438,8 @@ export class Cat {
 
     // 3. プログラムで上乗せ：体のしなり・カメラの方を見る・まばたき
     this.root.updateMatrixWorld(true);
-    this.#bendBody(dt, walkSpeed, turnRate);
+    this.#bendBody(dt, walkSpeed, turnErr);
+    this.#tilt(dt);
     this.#look(dt, lookAt, watch);
     this.#blinkEyes(dt);
     this.#moveMouth(dt);
@@ -362,12 +458,12 @@ export class Cat {
   // どの足の動きを流すかを決める
   //   進んでいる → 歩く（速さに合わせて足の動きを速く・遅く）
   //   止まって回っている → その場で足を踏み替えて向きを変える動き
-  #locomotion(walkSpeed, turnRate) {
+  #locomotion(walkSpeed, turnRate, turnErr) {
     const free = MOVABLE.has(this.poseName) && this.queue.length === 0;
     const crouching = this.poseName === 'crouch';
     const walking = free && walkSpeed > 0.03;
     // 回り始めは 0.35、止めるのは 0.15 を境にする（境目でクリップが行ったり来たりしないように）
-    const turningNow = /Turn_[LR]_IP/.test(this.actName);
+    const turningNow = /Turn(180)?_[LR]_IP/.test(this.actName);
     const turning = free && !walking && Math.abs(turnRate) > (turningNow ? 0.15 : 0.35);
 
     // 速さで足の運びを選ぶ：歩く → 小走り → 走る（境目では今の運びを少し長めに保つ）
@@ -380,15 +476,22 @@ export class Cat {
       else want = 'Walk_F_IP';
     } else if (turning) {
       const left = turnRate > 0;
-      want = crouching ? (left ? 'CrouchTurn_L_IP' : 'CrouchTurn_R_IP') : left ? 'Turn_L_IP' : 'Turn_R_IP';
+      const side = left ? 'L' : 'R';
+      const about = `Turn180_${side}_IP`;
+      if (crouching) want = `CrouchTurn_${side}_IP`;
+      // 真後ろの方へ向き直るときは「くるっと回れ右」、横を向くときは足の踏み替え
+      else if (this.actName === about && this.act.time < this.act.getClip().duration - 0.12) want = about;
+      else want = !turningNow && Math.abs(turnErr) > 2.0 ? about : `Turn_${side}_IP`;
     }
 
-    if (want && this.actName !== want) this.#play(want, { loop: true, fade: 0.25 });
+    if (want && this.actName !== want) this.#play(want, { loop: !want.startsWith('Turn180'), fade: 0.25 });
     if (!want && LOCOMOTION.has(this.actName)) this.#playNext();
 
     if (NATURAL_SPEED[want]) {
       // 進む速さに合わせて足の動きの速さを変える（足が床を滑らないように）
-      this.act.timeScale = THREE.MathUtils.clamp(walkSpeed / NATURAL_SPEED[want], 0.35, 1.6);
+      this.act.timeScale = THREE.MathUtils.clamp(walkSpeed / (NATURAL_SPEED[want] * SCALE * this.size), 0.35, 1.9);
+    } else if (want?.startsWith('Turn180')) {
+      this.act.timeScale = 0.8; // 半回転にかかる時間（catBrain.js の回る速さ）に合わせる
     } else if (want) {
       // 回る速さに合わせて足の踏み替えの速さを変える
       this.act.timeScale = THREE.MathUtils.clamp(Math.abs(turnRate) / 1.4, 0.55, 1.6);
@@ -396,11 +499,12 @@ export class Cat {
   }
 
   // 曲がるときに背骨をしならせる：頭が先に曲がる方を向き、胴があとに続き、しっぽは遅れて流れる
-  #bendBody(dt, walkSpeed, turnRate) {
+  // 曲げる量は「向きたい方向まであと何度か」で決める。体が追いつくにつれて自然に0へ戻るので、
+  // 回り終わったあとに頭だけがスッと戻ることがない
+  #bendBody(dt, walkSpeed, turnErr) {
     const free = !this.jumpState && LOCOMOTION.has(this.actName);
-    // 歩いて曲がるときは大きく、その場で回るときは（クリップ自体が曲がっているので）控えめに
-    const k = walkSpeed > 0.03 ? 0.32 : 0.12;
-    const target = free ? THREE.MathUtils.clamp(turnRate * k, -0.55, 0.55) : 0;
+    const k = walkSpeed > 0.03 ? 0.45 : this.actName.startsWith('Turn180') ? 0.2 : 0.35;
+    const target = free ? THREE.MathUtils.clamp(turnErr * k, -0.6, 0.6) : 0;
     this.bend += (target - this.bend) * Math.min(1, dt * 5);
     this.tailBend += (-this.bend * 0.9 - this.tailBend) * Math.min(1, dt * 2.5); // しっぽは遅れてついてくる
     if (Math.abs(this.bend) < 0.002 && Math.abs(this.tailBend) < 0.002) return;
@@ -421,33 +525,62 @@ export class Cat {
     turn(TAIL_BONES, this.tailBend);
   }
 
-  // ジャンプ：しゃがむ → 空中（放物線で移動）→ 着地
+  // ジャンプ：しゃがむ → 空中（重力にしたがって移動）→ 着地
   #updateJump(dt) {
     const j = this.jumpState;
     if (j.phase === 'crouch') {
-      // 踏み切りの動きが終わる直前に空中へ
-      if (this.act.time >= this.act.getClip().duration - 0.1) {
-        j.phase = 'air';
-        // 空中の姿勢：上りは前へ伸び上がる形、下りは高さに応じて飛び込む形
-        const dh = j.from.y - j.to.y;
-        this.#play(j.up ? 'JumpAir_up_F' : dh > 0.8 ? 'JumpAir_high_F' : 'JumpAir_low_F', { loop: true, fade: 0.12 });
-      }
+      // 踏み切りの動きで足が床を離れる瞬間に、空中へ
+      if (this.act.time < j.launch) return;
+      j.phase = 'air';
+      this.#airPose(j, j.arc.vy);
+    }
+    j.t = Math.min(j.arc.time, j.t + dt);
+    j.clipAge += dt;
+    this.root.position.copy(pointAt(j.from, j.to, j.arc, j.t));
+    const vy = j.arc.vy - GRAVITY * j.t;
+    if (j.grab && vy <= 0) {
+      j.grab();
+      j.grab = null;
+    }
+    if (j.t < j.arc.time) {
+      if (j.clipAge > 0.13 && j.arc.time - j.t > 0.12) this.#airPose(j, vy);
       return;
     }
-    // 空中：横はまっすぐ、高さは「上り下り＋山なり」で動かす
-    j.t += dt;
-    const s = Math.min(1, j.t / j.flight);
-    const p = this.root.position;
-    p.x = THREE.MathUtils.lerp(j.from.x, j.to.x, s);
-    p.z = THREE.MathUtils.lerp(j.from.z, j.to.z, s);
-    const rise = j.up ? Math.sin((s * Math.PI) / 2) : s * s; // 上りは早めに高さを稼ぐ、下りは落ちるように
-    p.y = THREE.MathUtils.lerp(j.from.y, j.to.y, rise) + j.clear * Math.sin(s * Math.PI);
-    if (s >= 1) {
-      p.copy(j.to);
-      this.jumpState = null;
-      // 着地の動き（最後まで流してから次の動きへ）
-      this.#play(j.up ? 'JumpUp1_end_IP' : 'JumpLand_F_IP', { fade: 0.12 });
+    this.root.position.copy(j.to);
+    this.jumpState = null;
+    // 着地：落ちてきた勢いが強いほど、深く沈んでゆっくり立ち直る
+    const impact = Math.abs(vy);
+    let land = 'JumpLand_Place';
+    if (j.kind === 'up') land = j.to.y - j.from.y > 0.75 ? 'JumpUp2_end_IP' : 'JumpUp1_end_IP';
+    else if (impact > 2.4 || j.arc.vh > 1.6) land = 'JumpLand_F_IP';
+    this.#play(land, { fade: 0.1, timeScale: THREE.MathUtils.clamp(1.45 - impact * 0.1, 0.85, 1.3) });
+  }
+
+  // 空中の姿勢：今どの角度で飛んでいるか（上り・水平・下り）で選ぶ
+  #airPose(j, vy) {
+    const angle = Math.atan2(vy, Math.max(0.15, j.arc.vh));
+    let name;
+    if (j.kind === 'leap') name = vy > -0.9 ? 'JumpAir_up' : 'JumpAir_low';
+    else if (angle > 1.0) name = 'JumpAir_up';
+    else if (angle > 0.3) name = 'JumpAir_up_F';
+    else if (angle > -0.4) name = 'JumpAir_horiz';
+    else name = j.from.y - j.to.y > 0.8 ? 'JumpAir_high_F' : 'JumpAir_low_F';
+    if (name === this.actName) return;
+    j.clipAge = 0;
+    this.#play(name, { loop: true, fade: 0.14 });
+  }
+
+  // 空中では、飛んでいる角度に合わせて体を少し傾ける（クリップの角度とのずれを埋める）
+  #tilt(dt) {
+    let want = 0;
+    const j = this.jumpState;
+    if (j?.phase === 'air') {
+      const own = { JumpAir_up: 1.15, JumpAir_up_F: 0.55, JumpAir_horiz: 0, JumpAir_low_F: -0.5, JumpAir_high_F: -0.65, JumpAir_low: -1.1 }[this.actName] ?? 0;
+      const angle = Math.atan2(j.arc.vy - GRAVITY * j.t, Math.max(0.3, j.arc.vh));
+      want = THREE.MathUtils.clamp((angle - own) * 0.35, -0.3, 0.3);
     }
+    this.pitch += (want - this.pitch) * Math.min(1, dt * 10);
+    this.model.rotation.x = -this.pitch; // 正面が +z なので、鼻先を上げるのはマイナス回転
   }
 
   // ときどきカメラ（＝見ている人）の方へ顔を向ける
@@ -470,7 +603,7 @@ export class Cat {
     const allowed = lookAt && (watch ? CAN_WATCH.has(this.actName) : CAN_LOOK.has(this.actName));
     const want = allowed && (watch || this.lookWant) ? 1 : 0;
     this.lookAmount += (want - this.lookAmount) * Math.min(1, dt * 2.5);
-    if (this.lookAmount < 0.01) return;
+    if (this.lookAmount < 0.01 || !lookAt) return;
 
     // カメラの方向を「猫の体から見た向き」に直し、左右(yaw)・上下(pitch)の角度にする
     const head = this.bones.head;
@@ -478,10 +611,13 @@ export class Cat {
     const local = this.root.worldToLocal(lookAt.clone()).sub(this.root.worldToLocal(headPos.clone()));
     let yaw = Math.atan2(local.x, local.z);
     let pitch = Math.atan2(local.y, Math.hypot(local.x, local.z));
-    // 真後ろなど無理な向きは見ない
-    const reach = Math.abs(yaw) < 2.2 ? 1 : 0;
-    yaw = THREE.MathUtils.clamp(yaw, -1.0, 1.0) * this.lookAmount * reach;
-    pitch = THREE.MathUtils.clamp(pitch, watch ? -0.6 : -0.35, 0.5) * this.lookAmount * reach;
+    // 真後ろなど無理な向きは見ない。境目で急に正面へ戻らないよう、顔の角度はいつもなめらかに動かす
+    const reach = 1 - THREE.MathUtils.smoothstep(Math.abs(yaw), 1.5, 2.3);
+    const ease = Math.min(1, dt * (watch ? 9 : 5));
+    this.lookYaw += (THREE.MathUtils.clamp(yaw, -1.1, 1.1) * reach - this.lookYaw) * ease;
+    this.lookPitch += (THREE.MathUtils.clamp(pitch, watch ? -0.6 : -0.35, watch ? 0.9 : 0.6) * reach - this.lookPitch) * ease;
+    yaw = this.lookYaw * this.lookAmount;
+    pitch = this.lookPitch * this.lookAmount;
 
     // 首に4割、頭に6割を振り分けて回す（体の上下の軸・左右の軸のまわりに）
     const up = new THREE.Vector3(0, 1, 0);
@@ -526,4 +662,21 @@ export class Cat {
       lid.rotation.x = THREE.MathUtils.lerp(lid.rotation.x, LID_CLOSED, close);
     }
   }
+}
+
+// 重力だけで from から peak の高さを通って to へ飛ぶときの、時間と速さ
+function ballistic(from, to, peak) {
+  const vy = Math.sqrt(2 * GRAVITY * Math.max(0.01, peak - from.y));
+  const time = vy / GRAVITY + Math.sqrt((2 * Math.max(0.005, peak - to.y)) / GRAVITY);
+  return { vy, time, vh: Math.hypot(to.x - from.x, to.z - from.z) / time };
+}
+
+// 飛び出してから t 秒後の位置
+function pointAt(from, to, arc, t) {
+  const s = t / arc.time;
+  return new THREE.Vector3(
+    THREE.MathUtils.lerp(from.x, to.x, s),
+    from.y + arc.vy * t - 0.5 * GRAVITY * t * t,
+    THREE.MathUtils.lerp(from.z, to.z, s),
+  );
 }

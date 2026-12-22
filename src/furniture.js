@@ -71,13 +71,14 @@ function item(x, z, rot = 0) {
     // 家具の中の向き → 部屋の向き
     a: (angle) => angle + rot,
     // 家具の中の四角い範囲 → 部屋の中で猫が入れない四角（回してもはみ出さないよう外側を囲む）
-    block(x0, x1, z0, z1, pad = 0.04) {
+    block(x0, x1, z0, z1, pad = 0.04, h = 0.5) {
       const pts = [[x0, z0], [x1, z0], [x0, z1], [x1, z1]].map(([a, b]) => this.p(a, 0, b));
       return {
         minX: Math.min(...pts.map((v) => v.x)) - pad,
         maxX: Math.max(...pts.map((v) => v.x)) + pad,
         minZ: Math.min(...pts.map((v) => v.z)) - pad,
         maxZ: Math.max(...pts.map((v) => v.z)) + pad,
+        h, // 上の面の高さ（ジャンプの途中でぶつからないか調べるのに使う）
       };
     },
   };
@@ -152,17 +153,23 @@ export function createFurniture() {
       part(g, rbox(0.82, 0.14, 0.66, 0.05), linen, [x, 0.38, 0.1]); // 座面クッション（上面 0.45）
       part(g, rbox(0.8, 0.4, 0.17, 0.07), linen, [x, 0.6, -0.22], [-0.18, 0, 0]); // 背クッション
     }
-    obstacles.push(at.block(-W / 2, W / 2, -D / 2, D / 2));
+    obstacles.push(at.block(-W / 2, W / 2, -D / 2, D / 2, 0.04, 0.45));
     perches.push(
       {
         id: 'sofa', zone: 'inside', base: at.p(0.3, 0, 0.72), top: at.p(0.3, 0.45, 0.12),
         face: at.a(Math.PI), faceTop: at.a(0.35), clear: 0.12,
-        actions: { sleep: 3, sit: 2, groom: 1 }, next: 'sofaBack', down: at.p(0.35, 0, 0.74),
+        actions: { sleep: 3, sit: 2, groom: 1 }, next: 'sofaBack', down: at.p(0.35, 0, 0.74), spread: 0.12,
+      },
+      {
+        // ソファのもう片方の席（2匹で並んで座れる）
+        id: 'sofa2', name: 'ソファ', zone: 'inside', base: at.p(-0.35, 0, 0.72), top: at.p(-0.12, 0.45, 0.14),
+        face: at.a(Math.PI - 0.3), faceTop: at.a(-0.3), clear: 0.12,
+        actions: { sleep: 2, sit: 2, groom: 1 }, down: at.p(-0.3, 0, 0.74), buddy: 'sofa',
       },
       {
         // 背もたれの上（細いところを歩いて、外を眺める）
         id: 'sofaBack', zone: 'inside', top: at.p(-0.35, 0.8, -0.36),
-        face: at.a(Math.atan2(-0.65, -0.48)), faceTop: at.a(Math.PI / 2 + 0.25), clear: 0.1,
+        face: at.a(Math.atan2(-0.65, -0.48)), faceTop: at.a(Math.PI / 2 + 0.25), clear: 0.1, next: 'camShelf2',
         actions: { sit: 2, idle: 1, sleep: 1 }, down: at.p(-0.2, 0.45, 0.12), downTo: 'sofa',
       },
     );
@@ -180,11 +187,11 @@ export function createFurniture() {
     // 天板の上の小物：本と、マグカップ
     part(g, new THREE.BoxGeometry(0.22, 0.03, 0.16), new THREE.MeshStandardMaterial({ color: '#5d7a8c', roughness: 0.8 }), [0.28, 0.418, 0.05], [0, 0.2, 0]);
     part(g, new THREE.CylinderGeometry(0.04, 0.035, 0.09, 16), new THREE.MeshStandardMaterial({ color: '#f1ede4', roughness: 0.3 }), [-0.3, 0.448, -0.08]);
-    obstacles.push(at.block(-0.5, 0.5, -0.28, 0.28));
+    obstacles.push(at.block(-0.5, 0.5, -0.28, 0.28, 0.04, 0.403));
     perches.push({
       id: 'table', zone: 'inside', base: at.p(-0.1, 0, 0.75), top: at.p(-0.05, 0.403, 0.02),
       face: at.a(Math.PI), faceTop: at.a(-Math.PI / 2 + 0.4), clear: 0.12,
-      actions: { sit: 3, groom: 2, idle: 1 }, down: at.p(-0.1, 0, 0.8),
+      actions: { sit: 3, groom: 2, idle: 1 }, down: at.p(-0.1, 0, 0.8), spread: 0.08,
     });
   }
 
@@ -203,12 +210,17 @@ export function createFurniture() {
     part(g, rbox(0.04, 0.2, 0.5, 0.02), fleece, [0.76, 0.48, 0.72]);
     for (const x of [-0.33, 0.33]) part(g, rbox(0.58, 0.13, 0.36, 0.06), sheet, [x, 0.565, -0.74], [0.25, 0, 0]); // 枕
     part(g, rbox(1.46, 0.95, 0.05, 0.015), oak, [0, 0.475, -1.0]); // ヘッドボード
-    obstacles.push(at.block(-0.75, 0.75, -1.03, 1.03));
+    obstacles.push(at.block(-0.75, 0.75, -1.03, 1.03, 0.04, 0.6));
     perches.push({
       // 部屋側（家具の中では -x 側）から飛び乗り、足元のブランケットの上でくつろぐ
       id: 'bed', zone: 'inside', base: at.p(-1.18, 0, 0.45), top: at.p(-0.35, 0.6, 0.5),
       face: at.a(Math.PI / 2), faceTop: at.a(0.5), clear: 0.12,
-      actions: { sleep: 5, groom: 2, sit: 1 }, down: at.p(-1.2, 0, 0.55),
+      actions: { sleep: 5, groom: 2, sit: 1 }, down: at.p(-1.2, 0, 0.55), spread: 0.15,
+    }, {
+      // ベッドのまん中（先に寝ている猫のとなり）
+      id: 'bed2', name: 'ベッド', zone: 'inside', base: at.p(-1.18, 0, 0.05), top: at.p(-0.3, 0.565, 0.12),
+      face: at.a(Math.PI / 2), faceTop: at.a(0.9), clear: 0.12,
+      actions: { sleep: 4, groom: 2, sit: 1 }, down: at.p(-1.2, 0, 0.1), buddy: 'bed',
     });
   }
 
@@ -242,7 +254,7 @@ export function createFurniture() {
     // いちばん上の段にはかごと小さな鉢
     addModel(g, 'models/decor/wicker_basket_01.glb', { pos: [0.05, 0.645, 0.02], width: 0.42 });
     addModel(g, 'models/decor/potted_plant_01.glb', { pos: [0.3, H, 0.02], height: 0.36 });
-    obstacles.push(at.block(-W / 2, W / 2, -D / 2, D / 2));
+    obstacles.push(at.block(-W / 2, W / 2, -D / 2, D / 2, 0.04, 1.3));
   }
 
   // ===== カーテン（窓の両側。開いた窓から入る風でゆれる）=====
@@ -293,14 +305,14 @@ export function createFurniture() {
       face: at.a(Math.PI), faceTop: at.a(Math.PI / 2 + 0.3), clear: 0.06,
       actions: { sleep: 4, sit: 2, groom: 1 }, down: at.p(0.1, 0, 0.6),
     });
-    obstacles.push(at.block(-0.3, 0.3, -0.26, 0.26, 0.02));
+    obstacles.push(at.block(-0.3, 0.3, -0.26, 0.26, 0.02, 0.085));
   }
 
   // ===== 観葉植物（窓の左。大きな葉）=====
   {
     const g = place(item(-0.85, -1.68, 0.4));
     addModel(g, 'models/decor/potted_plant_02.glb', { pos: [0, 0, 0], height: 0.75 });
-    obstacles.push({ minX: -1.12, maxX: -0.58, minZ: -1.95, maxZ: -1.41 });
+    obstacles.push({ minX: -1.12, maxX: -0.58, minZ: -1.95, maxZ: -1.41, h: 0.75 });
   }
 
   // ===== ソファとベッドのあいだのかご（中で丸まって寝る）=====
@@ -308,7 +320,7 @@ export function createFurniture() {
     const at = AT.basket;
     const g = place(at);
     addModel(g, 'models/decor/wicker_basket_01.glb', { pos: [0, 0, 0], width: 0.56 });
-    obstacles.push(at.block(-0.3, 0.3, -0.22, 0.22, 0.02));
+    obstacles.push(at.block(-0.3, 0.3, -0.22, 0.22, 0.02, 0.2));
     perches.push({
       id: 'basket', zone: 'inside', base: at.p(0.75, 0, 0.1), top: at.p(0, 0.03, 0),
       face: at.a(-Math.PI / 2), faceTop: at.a(Math.PI / 2 + 0.6), clear: 0.28,
@@ -321,7 +333,7 @@ export function createFurniture() {
   {
     const at = AT.tower;
     addPacked(place(at), 'acc/cat_tower');
-    obstacles.push(at.block(-0.42, 0.42, -0.42, 0.42));
+    obstacles.push(at.block(-0.42, 0.42, -0.42, 0.42, 0.04, 2.1));
     // 床 → 中段の台(1.11m) → いちばん上(2.01m)、または中段から上の箱の中へ
     perches.push(
       {
@@ -346,7 +358,7 @@ export function createFurniture() {
   {
     const at = AT.scratch;
     addPacked(place(at), 'acc/scratch_post');
-    obstacles.push(at.block(-0.12, 0.12, -0.17, 0.12)); // 柱のまわりだけ（台は平らなので上を歩ける）
+    obstacles.push(at.block(-0.12, 0.12, -0.17, 0.12, 0.04, 0.7)); // 柱のまわりだけ（台は平らなので上を歩ける）
     // 柱の正面（台の上）に立って、前足で爪をとぐ
     spots.push({ name: '爪とぎ', pos: at.p(0, 0, 0.37), face: at.a(Math.PI), action: 'scratch' });
   }
@@ -354,7 +366,7 @@ export function createFurniture() {
   {
     const at = AT.catSofa;
     addPacked(place(at), 'acc/cat_sofa');
-    obstacles.push(at.block(-0.36, 0.4, -0.25, 0.25, 0.02));
+    obstacles.push(at.block(-0.36, 0.4, -0.25, 0.25, 0.02, 0.3));
     perches.push({
       id: 'catSofa', zone: 'inside', base: at.p(0, 0, 0.75), top: at.p(-0.02, 0.15, 0),
       face: at.a(Math.PI), faceTop: at.a(Math.PI / 2), clear: 0.14,
@@ -365,7 +377,7 @@ export function createFurniture() {
   {
     const at = AT.catBed;
     addPacked(place(at), 'acc/cat_bed');
-    obstacles.push(at.block(-0.38, 0.38, -0.27, 0.27, 0.02));
+    obstacles.push(at.block(-0.38, 0.38, -0.27, 0.27, 0.02, 0.2));
     perches.push({
       id: 'catBed', zone: 'inside', base: at.p(0, 0, 0.72), top: at.p(0, 0.12, 0.02),
       face: at.a(Math.PI), faceTop: at.a(Math.PI / 2 + 0.4), clear: 0.18,
@@ -376,7 +388,7 @@ export function createFurniture() {
   {
     const at = AT.house;
     addPacked(place(at), 'acc/cat_house');
-    obstacles.push(at.block(-0.68, 0.26, -0.5, 0.5));
+    obstacles.push(at.block(-0.68, 0.26, -0.5, 0.5, 0.04, 1.1));
     perches.push(
       {
         // 箱の中にもぐる（入口は正面）。顔を外に向けてのぞいたり、中で寝たりする
@@ -405,7 +417,7 @@ export function createFurniture() {
   {
     const at = AT.carrier;
     addPacked(place(at), 'acc/carrier');
-    obstacles.push(at.block(-0.22, 0.22, -0.34, 0.34, 0.02));
+    obstacles.push(at.block(-0.22, 0.22, -0.34, 0.34, 0.02, 0.45));
     perches.push({
       // 中に入って、入口の方を向いて丸まる
       id: 'carrier', zone: 'inside', base: at.p(0, 0, 0.8), top: at.p(0, 0.03, 0.02),
@@ -417,15 +429,53 @@ export function createFurniture() {
   {
     const at = AT.bowls;
     addPacked(place(at), 'acc/bowls');
-    obstacles.push(at.block(-0.15, 0.15, -0.08, 0.08, 0.02));
+    obstacles.push(at.block(-0.15, 0.15, -0.08, 0.08, 0.02, 0.06));
     // 右の器（家具の中では +x 側）が水入れ
     spots.push({ name: '水入れ', pos: at.p(0.065, 0, 0.33), face: at.a(Math.PI), action: 'drink' });
+    spots.push({ name: 'ごはん皿', pos: at.p(-0.065, 0, 0.33), face: at.a(Math.PI), action: 'meal' });
+    // 家具の角にほおをこすりつけて、においをつける場所
+    spots.push({ name: 'ソファの角', pos: new THREE.Vector3(-1.3, 0, 1.05), face: -2.2, action: 'rub' });
+    spots.push({ name: '本棚の角', pos: new THREE.Vector3(1.85, 0, 0.62), face: 1.2, action: 'rub' });
   }
   // ボールが回るおもちゃ
   {
     const at = AT.toyTrack;
     addPacked(place(at), 'acc/cat_toy');
-    obstacles.push(at.block(-0.15, 0.15, -0.15, 0.15, 0.03));
+    obstacles.push(at.block(-0.15, 0.15, -0.15, 0.15, 0.03, 0.12));
+  }
+
+  // ===== カメラのそばの壁棚（キャットステップ）=====
+  // なついた猫が登ってきて、カメラをのぞきこんだり、つついたりする場所
+  {
+    const step = (x, y, z, w, d, rot = 0) => {
+      const g = new THREE.Group();
+      g.position.set(x, y, z);
+      g.rotation.y = rot;
+      group.add(g);
+      part(g, rbox(w, 0.03, d, 0.012), oak, [0, -0.02, 0]);
+      part(g, rbox(w - 0.06, 0.012, d - 0.06, 0.005), fleece, [0, -0.001, 0]); // すべり止めの布
+      for (const k of [-1, 1]) part(g, new THREE.BoxGeometry(0.02, 0.14, d * 0.7), metal, [k * (w / 2 - 0.08), -0.1, d * 0.12]);
+    };
+    // 手前の壁：1段目 → カメラ01の下
+    step(1.5, 1.0, 3.79, 0.6, 0.38);
+    step(0.66, 1.66, 3.71, 0.28, 0.58);
+    // 左の壁：カメラ02の下（ソファの背から登る）
+    step(-2.27, 1.38, 1.36, 0.6, 0.42, -Math.PI / 2);
+    const V = (x, y, z) => new THREE.Vector3(x, y, z);
+    perches.push(
+      {
+        id: 'step1', name: '壁の棚', zone: 'inside', base: V(1.2, 0, 2.78), top: V(1.5, 1.005, 3.78), face: 0.15, faceTop: Math.PI - 0.4, clear: 0.12,
+        actions: { sit: 2, idle: 1, groom: 1 }, next: 'camShelf1', down: V(1.2, 0, 2.78),
+      },
+      {
+        id: 'camShelf1', name: 'カメラの前の棚', zone: 'inside', top: V(0.6, 1.665, 3.52), face: -1.4, faceTop: -0.2, clear: 0.1,
+        actions: { sit: 2, camera: 3, lie: 1 }, down: V(1.42, 1.005, 3.78), downTo: 'step1',
+      },
+      {
+        id: 'camShelf2', name: 'カメラの前の棚', zone: 'inside', top: V(-2.14, 1.385, 1.34), face: 0.2, faceTop: -0.35, clear: 0.1,
+        actions: { sit: 2, camera: 3, lie: 1 }, down: AT.sofa.p(-0.35, 0.8, -0.36), downTo: 'sofaBack',
+      },
+    );
   }
 
   return {

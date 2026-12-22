@@ -4,8 +4,7 @@
 // とすると、下の関数が使えるようになる
 //   look(x, y, z, tx, ty, tz) … カメラを好きな位置に置く
 //   tryPerch('sofa')          … 猫をその場所の前に立たせて、飛び乗らせる（時間は早送り）
-//   tryUp('sofaBack')         … 今乗っている所から、さらに上の段へ
-//   trySpot(0)                … 部屋の中のお気に入りの場所（爪とぎ・水入れ）へ行かせる
+//   runSim(2)                 … 2分ぶん早送りして、おかしな動きがないか調べる
 const N = window.__neko;
 
 window.look = (x, y, z, tx, ty, tz, fov = 60) => {
@@ -15,105 +14,116 @@ window.look = (x, y, z, tx, ty, tz, fov = 60) => {
   N.camera.updateProjectionMatrix();
 };
 
-// 猫を立たせて、歩き出せる状態にする
+// 猫を床に立たせて、歩き出せる状態にする
 function standUp() {
   const { brain, cat } = N;
-  brain.perch = null;
-  brain.jumpPlan = null;
-  brain.pending = null;
-  brain.afterDown = null;
+  brain.release();
+  Object.assign(brain, { jumpPlan: null, pending: null, afterDown: null, after: null, climb: null, state: 'idle', timer: 999, path: [] });
   cat.jumpState = null;
-  brain.state = 'idle';
-  brain.timer = 999;
   cat.setPose('stand');
-  for (let i = 0; i < 40 && !cat.canMove; i++) N.step(0.5);
+  for (let i = 0; i < 60 && !cat.canMove; i++) quick(0.2);
 }
 
-function waitPerch(p) {
-  let t = 0;
-  while (t < 25 && N.brain.perch !== p) {
-    N.step(0.5);
-    t += 0.5;
+// 描画なしで、この家の猫だけを sec 秒進める。each(経過秒) を毎回呼ぶ
+function quick(sec, each) {
+  const { brain, cat, camera } = N;
+  const dt = 1 / 30;
+  for (let t = 0; t < sec; t += dt) {
+    brain.update(dt);
+    cat.update(dt, 0, { walkSpeed: brain.speed, turnRate: brain.turnRate, turnErr: brain.turnErr, lookAt: camera.position, watch: brain.watch });
+    if (each?.(t) === false) return t;
   }
-  N.step(1);
-  return `${p.id}: ${N.brain.label} ずれ=${N.cat.root.position.distanceTo(p.top).toFixed(2)}m ${t}秒`;
+  return sec;
 }
+window.quick = quick;
+window.standUp = standUp;
 
 window.tryPerch = (id) => {
   const { brain, cat, world } = N;
   const p = world.perches.find((q) => q.id === id);
+  const first = p.base ? p : world.perches.find((q) => [].concat(q.next ?? []).includes(id));
   standUp();
-  cat.root.position.set(p.base.x - Math.sin(p.face) * 0.3, 0, p.base.z - Math.cos(p.face) * 0.3);
-  cat.root.rotation.y = p.face;
+  if (first.base) {
+    cat.root.position.copy(first.base).add(new N.THREE.Vector3(0.05, 0, 0.05));
+    cat.root.position.y = 0;
+    brain.path = [first.base.clone()];
+  } else {
+    cat.root.position.copy(first.top);
+    brain.perch = first;
+  }
+  if (!p.base && first.base) {
+    cat.root.position.copy(first.top);
+    brain.perch = first;
+    brain.path = [];
+  }
+  brain.gait = 0.3;
   brain.state = 'walk';
-  brain.arrival = { face: p.face, perch: p };
-  brain.path = [p.base.clone()];
-  return waitPerch(p);
+  brain.arrival = { perch: p };
+  let peak = 0;
+  const t = quick(20, () => {
+    peak = Math.max(peak, cat.root.position.y);
+    return brain.perch !== p;
+  });
+  return `${id}: ${brain.perch === p ? 'OK' : 'NG'} ${t.toFixed(1)}秒 山${peak.toFixed(2)}m ずれ${cat.root.position.distanceTo(p.top).toFixed(2)} ${cat.actName}`;
 };
 
-window.tryUp = (id) => {
-  const { brain, cat, world } = N;
-  const p = world.perches.find((q) => q.id === id);
-  brain.state = 'walk';
-  brain.path = [];
-  brain.arrival = { face: p.face, perch: p };
-  cat.setPose('stand');
-  return waitPerch(p);
-};
-
-window.trySpot = (i) => {
-  const { brain, cat, world } = N;
-  const s = world.inside.spots[i];
-  standUp();
-  cat.root.position.set(s.pos.x - Math.sin(s.face) * 0.4, 0, s.pos.z - Math.cos(s.face) * 0.4);
-  cat.root.rotation.y = s.face;
-  brain.state = 'walk';
-  brain.arrival = { face: s.face, action: s.action };
-  brain.path = [s.pos.clone()];
-  N.step(6);
-  return `${brain.label} ${cat.actName}`;
-};
-
-// 長い時間を早送りして、おかしな動きがないか調べる
-//   minutes … 何分ぶん  hour … 何時の想定か（時刻は ?hour= で開いたときの値が使われる）
+// 長い時間を早送りして、おかしな動きがないか調べる（結果は window.report）
 //   ときどき「呼ぶ」「おやつ」「撫でる」もする
-window.runSim = (minutes = 30) => {
-  const { brain, cat, world, rig } = N;
-  const report = { errors: 0, nan: 0, stuckWalk: 0, inObstacle: 0, outOfBounds: 0, maxStill: 0, perches: {}, states: {} };
-  let still = 0;
-  let last = cat.root.position.clone();
-  const steps = minutes * 60 * 2; // 0.5秒ずつ
-  for (let i = 0; i < steps; i++) {
+window.runSim = (minutes = 2, { poke = true, dt = 1 / 20 } = {}) => {
+  const { herd, world, rig } = N;
+  const r = (window.report ??= { min: 0, errors: 0, nan: 0, stuck: 0, inside: 0, out: 0, teleport: 0, spin: 0, repeat: 0, maxCats: 0, overlap: 0, log: {}, places: {}, social: {}, seq: [] });
+  const last = new Map();
+  for (let i = 0; i < (minutes * 60) / dt; i++) {
     try {
-      if (Math.random() < 0.002) brain.call(rig.spot);
-      if (Math.random() < 0.0008) brain.treat(rig.spot);
-      if (Math.random() < 0.004 && brain.canPet) brain.setPetting(true);
-      if (Math.random() < 0.01) brain.setPetting(false);
-      N.step(0.5);
+      const one = herd.cats[Math.floor(Math.random() * herd.cats.length)];
+      if (poke && Math.random() < 0.004 * dt) one.brain.call(rig.spot);
+      if (poke && Math.random() < 0.0015 * dt) herd.home.brain.treat(rig.spot);
+      herd.update(dt, N.camera);
+      N.toys.update(dt);
     } catch (e) {
-      report.errors++;
-      if (report.errors < 3) console.error(e);
+      r.errors++;
+      r.err = e.stack.slice(0, 500);
     }
-    const p = cat.root.position;
-    if (!Number.isFinite(p.x + p.y + p.z)) report.nan++;
-    report.states[brain.state] = (report.states[brain.state] ?? 0) + 1;
-    if (brain.perch) report.perches[brain.perch.id] = (report.perches[brain.perch.id] ?? 0) + 1;
-    // 歩いているのに進まない時間
-    if (brain.state === 'walk' && brain.path.length && cat.canMove) {
-      still = p.distanceTo(last) < 0.01 ? still + 0.5 : 0;
-      report.maxStill = Math.max(report.maxStill, still);
-      if (still === 10) report.stuckWalk++;
-    } else still = 0;
-    last.copy(p);
-    // 床の上にいるのに障害物の中（家具にめり込んでいる）
-    if (!brain.perch && !cat.jumping && p.y < 0.01) {
-      const zone = brain.zone;
-      const deep = world[zone].obstacles.some((o) => p.x > o.minX + 0.08 && p.x < o.maxX - 0.08 && p.z > o.minZ + 0.08 && p.z < o.maxZ - 0.08);
-      if (deep) report.inObstacle++;
-      const b = world[zone].bounds;
-      if (p.x < b.minX - 0.15 || p.x > b.maxX + 0.15 || p.z < b.minZ - 0.15 || p.z > b.maxZ + 0.15) report.outOfBounds++;
+    const up = herd.cats.filter((c) => c.started);
+    r.maxCats = Math.max(r.maxCats, up.length);
+    for (const c of up) {
+      const { cat, brain } = c;
+      const p = cat.root.position;
+      const l = last.get(c);
+      if (!Number.isFinite(p.x + p.y + p.z)) r.nan++;
+      if (l) {
+        if (Math.hypot(p.x - l.x, p.z - l.z) > 0.25 && !brain.visiting) r.teleport++;
+        let d = Math.abs(cat.root.rotation.y - l.r) % 6.2832;
+        if (Math.min(d, 6.2832 - d) > 5 * dt) r.spin++;
+        if (l.s !== brain.state) {
+          if (c === herd.home) r.seq.push(brain.state);
+          const act = (s) => !['walk', 'jump'].includes(s);
+          if (act(brain.state)) {
+            if (l.act === brain.state) r.repeat++;
+            l.act = brain.state;
+          }
+          if (brain.state === 'social') r.social[brain.meet?.kind] = (r.social[brain.meet?.kind] ?? 0) + 1;
+        }
+        l.still = brain.state === 'walk' && brain.path.length && cat.canMove && p.distanceTo(l.q) < 0.001 && Math.abs(brain.turnRate) < 0.05 ? (l.still ?? 0) + dt : 0;
+        if (l.still > 4) { r.stuck++; l.still = 0; r.stuckAt = [p.x, p.z, brain.label]; }
+        Object.assign(l, { x: p.x, z: p.z, r: cat.root.rotation.y, s: brain.state, q: p.clone() });
+      } else last.set(c, { x: p.x, z: p.z, r: cat.root.rotation.y, s: brain.state, q: p.clone() });
+      if (c === herd.home) {
+        r.log[brain.state] = (r.log[brain.state] ?? 0) + dt / 60;
+        const at = brain.perch?.id ?? `床(${brain.zone})`;
+        r.places[at] = (r.places[at] ?? 0) + dt / 60;
+      }
+      if (!brain.perch && !cat.jumping && !brain.visiting && p.y < 0.05) {
+        const w = world[brain.zone];
+        if (w.obstacles.some((o) => p.x > o.minX + 0.03 && p.x < o.maxX - 0.03 && p.z > o.minZ + 0.03 && p.z < o.maxZ - 0.03)) { r.inside++; r.insideAt = [p.x, p.z, brain.label]; }
+        const b = w.bounds;
+        if (p.z < -2.7 || p.z > -1.4) if (p.x < b.minX - 0.15 || p.x > b.maxX + 0.15 || p.z < b.minZ - 0.15 || p.z > b.maxZ + 0.15) { r.out++; r.outAt = [p.x, p.z, brain.label]; }
+      }
+    }
+    for (let a = 0; a < up.length; a++) for (let b = a + 1; b < up.length; b++) {
+      if (up[a].cat.root.position.distanceTo(up[b].cat.root.position) < 0.12) r.overlap++;
     }
   }
-  brain.setPetting(false);
-  return JSON.stringify(report);
+  r.min += minutes;
+  return JSON.stringify(r);
 };
