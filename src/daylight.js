@@ -73,10 +73,13 @@ export function createDaylight(scene) {
   scene.background = new THREE.Color();
   scene.fog = new THREE.Fog('#ffffff', 14, 45);
 
-  // 天井の照明
+  // 天井の照明（リビング側と、ベッド側の2つ）
   const lamp = new THREE.PointLight('#ffdcb0', 0, 8, 1.5);
-  lamp.position.set(0.2, 2.4, 0.2);
+  lamp.position.set(-0.3, 2.4, 0.0);
   scene.add(lamp);
+  const lamp2 = new THREE.PointLight('#ffd6a8', 0, 7, 1.5);
+  lamp2.position.set(-0.2, 2.4, 2.9);
+  scene.add(lamp2);
 
   const DAY_SKY = new THREE.Color('#a8cbe8');
   const DUSK_SKY = new THREE.Color('#e9a27a');
@@ -114,6 +117,7 @@ export function createDaylight(scene) {
     // （開いた直後だけは、すぐにその明るさにする）
     const lampTarget = lampOn ? 5 : 0;
     lamp.intensity = first ? lampTarget : lamp.intensity + (lampTarget - lamp.intensity) * 0.15;
+    lamp2.intensity = lamp.intensity * 0.8;
     porch.intensity = (lampTarget / 5) * 3;
     first = false;
 

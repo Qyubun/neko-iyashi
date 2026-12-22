@@ -34,3 +34,12 @@ npm run dev:phone  # 同じWi-FiのスマホでもURLを開ける
   - 使用素材：Cat purring #2 / Small mewing of a cat / Little meow of a cat / Meow cat #2・#13・#14 / Evening birds / Robin #1 / Field cricket
 - カリカリ食べる音・着地の音・部屋の空気の音は、プログラム（`src/sound.js`）で作っている。
 - 作り直し方：素材の `.ogg` を `assets-src/sounds/`（Gitには入らない）に置いて `sh tools/prep-sounds.sh` を実行すると、`public/sounds/` に切り出した MP3 ができる。
+
+## 家具・猫グッズについて
+
+- 猫グッズ（キャットタワー・猫ハウス・爪とぎ・猫用ソファ・猫用ベッド・キャリー・ごはん皿・ボール・ネズミなど）は、購入した Cats Family に付いている付属品のモデル。猫の本体と同じく、暗号化した `public/models/acc/*.bin` として公開している。
+- 観葉植物・クッション・かごのモデルと、ソファ・ベッド・テーブル・本棚・カーテンに貼っている布と木のテクスチャは [Poly Haven](https://polyhaven.com) の素材で、すべて CC0（パブリックドメイン）。表記は必須ではないが、感謝をこめて記載する。
+  - モデル：Potted Plant 01・02 / Throw Pillows 01 / Wicker Basket 01
+  - テクスチャ：Rough Linen / Stretch Poplin / Knitted Fleece / Wool Boucle / Oak Veneer 01
+- ソファ・ベッド・テーブル・本棚・カーテン・縁側の形は、プログラム（`src/furniture.js`、`src/garden.js`）で作っている。
+- 作り直し方：Poly Haven の素材を `assets-src/polyhaven/`、付属品を `assets-src/x/acc/a/`（どちらも Git には入らない）に置いて `bash tools/prep-props.sh` を実行する。

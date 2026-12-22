@@ -35,8 +35,30 @@ export function createGarden() {
 
   // ---- ウッドデッキ（窓の前） ----
   const deckMat = new THREE.MeshStandardMaterial({ map: deckTexture(), roughness: 0.8 });
-  const deck = { x0: -1.0, x1: 2.6, z0: HOUSE_Z, z1: HOUSE_Z - 1.0 };
+  const deck = { x0: -0.45, x1: 2.6, z0: HOUSE_Z, z1: HOUSE_Z - 1.0 };
   mesh(new THREE.BoxGeometry(deck.x1 - deck.x0, 0.05, deck.z0 - deck.z1), deckMat, [(deck.x0 + deck.x1) / 2, 0.0, (deck.z0 + deck.z1) / 2]);
+
+  // ---- 縁側（窓の左、家の外壁に沿った一段高い板の間。猫がひなたぼっこする）----
+  const ENGAWA = { x0: -3.7, x1: -0.5, z0: HOUSE_Z, z1: HOUSE_Z - 0.85, h: 0.42 };
+  {
+    const { x0, x1, z0, z1, h } = ENGAWA;
+    const boardMat = new THREE.MeshStandardMaterial({ map: deckTexture(), color: '#d8c3a5', roughness: 0.75 });
+    boardMat.map = boardMat.map.clone();
+    boardMat.map.repeat.set(1, 3);
+    boardMat.map.rotation = Math.PI / 2; // 板を縁側の長い方向にそろえる
+    boardMat.map.needsUpdate = true;
+    mesh(new THREE.BoxGeometry(x1 - x0, 0.04, z0 - z1), boardMat, [(x0 + x1) / 2, h - 0.02, (z0 + z1) / 2]); // 板
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#6d5240', roughness: 0.85 });
+    mesh(new THREE.BoxGeometry(x1 - x0, 0.08, 0.05), frameMat, [(x0 + x1) / 2, h - 0.08, z1 + 0.025]); // 前の縁
+    for (let x = x0 + 0.08; x <= x1 - 0.07; x += (x1 - x0 - 0.15) / 3) {
+      mesh(new THREE.BoxGeometry(0.07, h - 0.04, 0.07), frameMat, [x, (h - 0.04) / 2, z1 + 0.06]); // 柱（束）
+    }
+    // 下の暗い影の部分（床下）
+    mesh(new THREE.BoxGeometry(x1 - x0 - 0.1, 0.01, z0 - z1 - 0.1), new THREE.MeshStandardMaterial({ color: '#3b342c', roughness: 1 }), [(x0 + x1) / 2, 0.005, (z0 + z1) / 2], { cast: false });
+    // 踏み石
+    mesh(new THREE.BoxGeometry(0.5, 0.16, 0.32), new THREE.MeshStandardMaterial({ color: '#8f8b83', roughness: 0.95 }), [-1.45, 0.08, z1 - 0.2]);
+    obstacles.push({ minX: x0 - 0.05, maxX: x1 + 0.05, minZ: z1 - 0.38, maxZ: z0 });
+  }
 
   // ---- 飛び石 ----
   const stoneMat = new THREE.MeshStandardMaterial({ color: '#9a978f', roughness: 0.95 });
@@ -143,6 +165,12 @@ export function createGarden() {
     // 猫が飛び乗れる場所：塀の上（書き方は furniture.js の説明を参照）
     // 塀に向かって飛び乗り、上で庭の方へ向き直って座る
     perches: [
+      {
+        // 縁側：踏み石の前から飛び乗り、板の上でひなたぼっこ
+        id: 'engawa', zone: 'garden', base: new THREE.Vector3(-1.4, 0, HOUSE_Z - 1.45), top: new THREE.Vector3(-1.5, ENGAWA.h, HOUSE_Z - 0.45),
+        face: Math.PI, faceTop: -Math.PI / 2 - 0.3, clear: 0.1,
+        actions: { sleep: 4, sit: 2, groom: 2 }, down: new THREE.Vector3(-1.35, 0, HOUSE_Z - 1.5),
+      },
       {
         id: 'fenceBack', zone: 'garden', base: new THREE.Vector3(-1.0, 0, -6.95), top: new THREE.Vector3(-1.0, fenceH, -7.5),
         face: Math.PI, faceTop: 0, clear: 0.12,

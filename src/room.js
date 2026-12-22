@@ -3,14 +3,18 @@
 //
 // 座標の決まり（単位はメートル）
 //   x：左(-) ← → 右(+)   y：下(0=床) ↑ 上   z：庭側(-) ← → 手前(+)
-//   部屋は x と z が -2〜2 の 4m 四方。奥の壁(z=-2)の向こうが庭
+//   部屋は横 x=-2.5〜2.5（5m）、奥行き z=-2〜4（6m）。奥の壁(z=-2)の向こうが庭
+//   窓に近い側がリビング、手前側（z=2〜4）がベッドのある寝室スペース（ひと続きの1部屋）
 
 import * as THREE from 'three';
 import { woodFloorTexture, wallTexture, cardboardTexture, rugTexture, sidingTexture } from './textures.js';
 
-export const ROOM_SIZE = 4;
 export const ROOM_HEIGHT = 2.5;
-const HALF = ROOM_SIZE / 2;
+export const ROOM = { x0: -2.5, x1: 2.5, z0: -2, z1: 4 }; // 部屋の内側の範囲
+const HALF = 2; // 奥の壁（窓のある壁）の位置 z=-HALF
+const RW = ROOM.x1 - ROOM.x0; // 部屋の横幅
+const RD = ROOM.z1 - ROOM.z0; // 部屋の奥行き
+const CZ = (ROOM.z0 + ROOM.z1) / 2; // 奥行きの真ん中
 const WALL_T = 0.15; // 壁の厚さ
 const OUT_Z = -HALF - WALL_T; // 外壁の面の位置
 
@@ -21,6 +25,11 @@ export const DOOR_PATH = {
   inside: new THREE.Vector3(0.88, 0, -1.5),
   outside: new THREE.Vector3(0.88, 0, -2.6),
 };
+
+// 段ボール箱の場所（手前右、寝室スペースの壁ぎわ）。rot は箱の向き
+const BOX = { x: 1.95, z: 3.35, rot: Math.PI + 0.3 };
+// 箱の正面（rot の方向）へ r メートル離れた床の点
+const around = (r) => new THREE.Vector3(BOX.x + Math.sin(BOX.rot) * r, 0, BOX.z + Math.cos(BOX.rot) * r);
 
 export function createRoom() {
   const group = new THREE.Group();
@@ -44,27 +53,35 @@ export function createRoom() {
   };
 
   // ---- 床 ----
-  const floor = plane(ROOM_SIZE, ROOM_SIZE, new THREE.MeshStandardMaterial({ map: woodFloorTexture(), roughness: 0.55 }), [0, 0, 0], 0, -Math.PI / 2);
+  const floorTex = woodFloorTexture();
+  floorTex.repeat.set(RW / 2, RD / 2);
+  const floor = plane(RW, RD, new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.55 }), [0, 0, CZ], 0, -Math.PI / 2);
   floor.castShadow = false;
 
   // ---- 部屋の内側の壁 ----
   const wallMat = new THREE.MeshStandardMaterial({ map: wallTexture(), roughness: 0.95 });
   const { x0, x1, h } = DOOR;
   // 奥の壁：窓の左・右・上の3枚
-  plane(x0 + HALF, ROOM_HEIGHT, wallMat, [(-HALF + x0) / 2, ROOM_HEIGHT / 2, -HALF]);
-  plane(HALF - x1, ROOM_HEIGHT, wallMat, [(x1 + HALF) / 2, ROOM_HEIGHT / 2, -HALF]);
+  const wallMatSide = wallMat.clone();
+  wallMatSide.map = wallMat.map.clone();
+  wallMatSide.map.repeat.x *= RD / 4; // 長い壁は模様を繰り返して、引き伸ばされないようにする
+  wallMatSide.map.needsUpdate = true;
+  plane(x0 - ROOM.x0, ROOM_HEIGHT, wallMat, [(ROOM.x0 + x0) / 2, ROOM_HEIGHT / 2, -HALF]);
+  plane(ROOM.x1 - x1, ROOM_HEIGHT, wallMat, [(x1 + ROOM.x1) / 2, ROOM_HEIGHT / 2, -HALF]);
   plane(x1 - x0, ROOM_HEIGHT - h, wallMat, [(x0 + x1) / 2, (h + ROOM_HEIGHT) / 2, -HALF]);
-  plane(ROOM_SIZE, ROOM_HEIGHT, wallMat, [-HALF, ROOM_HEIGHT / 2, 0], Math.PI / 2); // 左
-  plane(ROOM_SIZE, ROOM_HEIGHT, wallMat, [HALF, ROOM_HEIGHT / 2, 0], -Math.PI / 2); // 右
-  plane(ROOM_SIZE, ROOM_HEIGHT, wallMat, [0, ROOM_HEIGHT / 2, HALF], Math.PI); // 手前
+  plane(RD, ROOM_HEIGHT, wallMatSide, [ROOM.x0, ROOM_HEIGHT / 2, CZ], Math.PI / 2); // 左
+  plane(RD, ROOM_HEIGHT, wallMatSide, [ROOM.x1, ROOM_HEIGHT / 2, CZ], -Math.PI / 2); // 右
+  plane(RW, ROOM_HEIGHT, wallMat, [0, ROOM_HEIGHT / 2, ROOM.z1], Math.PI); // 手前
   // 天井（照明で白飛びしないよう、明るさ固定の色）
-  plane(ROOM_SIZE, ROOM_SIZE, new THREE.MeshBasicMaterial({ color: '#8f8a82' }), [0, ROOM_HEIGHT, 0], 0, Math.PI / 2);
+  plane(RW, RD, new THREE.MeshBasicMaterial({ color: '#8f8a82' }), [0, ROOM_HEIGHT, CZ], 0, Math.PI / 2);
 
   // 幅木（壁の下の細い板）
   const baseMat = new THREE.MeshStandardMaterial({ color: '#f4f1ea', roughness: 0.6 });
-  box(x0 + HALF, 0.07, 0.015, baseMat, [(-HALF + x0) / 2, 0.035, -HALF + 0.008], false);
-  box(HALF - x1, 0.07, 0.015, baseMat, [(x1 + HALF) / 2, 0.035, -HALF + 0.008], false);
-  box(0.015, 0.07, ROOM_SIZE, baseMat, [-HALF + 0.008, 0.035, 0], false);
+  box(x0 - ROOM.x0, 0.07, 0.015, baseMat, [(ROOM.x0 + x0) / 2, 0.035, -HALF + 0.008], false);
+  box(ROOM.x1 - x1, 0.07, 0.015, baseMat, [(x1 + ROOM.x1) / 2, 0.035, -HALF + 0.008], false);
+  box(0.015, 0.07, RD, baseMat, [ROOM.x0 + 0.008, 0.035, CZ], false);
+  box(0.015, 0.07, RD, baseMat, [ROOM.x1 - 0.008, 0.035, CZ], false);
+  box(RW, 0.07, 0.015, baseMat, [0, 0.035, ROOM.z1 - 0.008], false);
 
   // ---- 家の外壁（庭から見える面）----
   const sidingMat = new THREE.MeshStandardMaterial({ map: sidingTexture(), roughness: 0.85 });
@@ -73,8 +90,8 @@ export function createRoom() {
   plane(x0 + W, EH, sidingMat, [(-W + x0) / 2, EH / 2, OUT_Z], Math.PI);
   plane(W - x1, EH, sidingMat, [(x1 + W) / 2, EH / 2, OUT_Z], Math.PI);
   plane(x1 - x0, EH - h, sidingMat, [(x0 + x1) / 2, (h + EH) / 2, OUT_Z], Math.PI);
-  plane(7, EH, sidingMat, [-W, EH / 2, OUT_Z + 3.5], -Math.PI / 2); // 家の左側面
-  plane(7, EH, sidingMat, [W, EH / 2, OUT_Z + 3.5], Math.PI / 2); // 家の右側面
+  plane(8, EH, sidingMat, [-W, EH / 2, OUT_Z + 4], -Math.PI / 2); // 家の左側面
+  plane(8, EH, sidingMat, [W, EH / 2, OUT_Z + 4], Math.PI / 2); // 家の右側面
   // 基礎（外壁の下のコンクリート）
   const concrete = new THREE.MeshStandardMaterial({ color: '#a9a6a0', roughness: 1 });
   box(W * 2, 0.12, 0.04, concrete, [0, 0.06, OUT_Z - 0.02], false);
@@ -123,8 +140,8 @@ export function createRoom() {
   const roofMat = new THREE.MeshStandardMaterial({ color: '#6e737b', roughness: 0.8 });
   // 軒（下から見える面は明るい色の板）
   box(W * 2 + 0.4, 0.1, 0.7, new THREE.MeshStandardMaterial({ color: '#e6e1d6', roughness: 0.9 }), [0, EH + 0.05, OUT_Z - 0.3]);
-  const slope = new THREE.Mesh(new THREE.PlaneGeometry(W * 2 + 0.4, 5), roofMat);
-  slope.position.set(0, EH + 0.1 + 1.0, OUT_Z + 1.6);
+  const slope = new THREE.Mesh(new THREE.PlaneGeometry(W * 2 + 0.4, 8), roofMat);
+  slope.position.set(0, EH + 0.1 + 1.6, OUT_Z + 3.0);
   slope.rotation.x = -Math.PI / 2 - 0.42; // 庭側の軒が低く、家の奥へ向かって高くなる
   slope.material.side = THREE.DoubleSide;
   slope.castShadow = true;
@@ -132,31 +149,32 @@ export function createRoom() {
   group.add(slope);
 
   // ---- ラグ ----
-  const rug = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.15), new THREE.MeshStandardMaterial({ map: rugTexture(), roughness: 1 }));
+  const rug = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.4), new THREE.MeshStandardMaterial({ map: rugTexture(), roughness: 1 }));
   rug.rotation.x = -Math.PI / 2;
-  rug.position.set(-0.1, 0.004, 0.35);
+  rug.rotation.z = Math.PI / 2; // 長い辺をソファに沿わせる
+  rug.position.set(-0.85, 0.004, -0.05);
   rug.receiveShadow = true;
   group.add(rug);
 
   // ---- 段ボール箱（上が開いている） ----
   const cbox = createCardboardBox(0.7, 0.3, 0.55); // 猫がすっぽり入れる大きさ
-  cbox.position.set(-1.35, 0, -1.3);
-  cbox.rotation.y = 0.25;
+  cbox.position.set(BOX.x, 0, BOX.z);
+  cbox.rotation.y = BOX.rot;
   group.add(cbox);
 
   return {
     group,
     // 猫が歩ける範囲（部屋の中）
-    bounds: { minX: -HALF + 0.3, maxX: HALF - 0.3, minZ: -HALF + 0.3, maxZ: HALF - 0.3 },
+    bounds: { minX: ROOM.x0 + 0.3, maxX: ROOM.x1 - 0.3, minZ: ROOM.z0 + 0.3, maxZ: ROOM.z1 - 0.3 },
     // 猫が入れない場所（箱）
-    obstacles: [{ minX: -1.82, maxX: -0.88, minZ: -1.76, maxZ: -0.84 }],
+    obstacles: [{ minX: BOX.x - 0.47, maxX: BOX.x + 0.47, minZ: BOX.z - 0.46, maxZ: BOX.z + 0.46 }],
     // 猫が飛び乗れる場所（書き方は furniture.js の説明を参照）
     // 段ボール箱：手前から中へ飛び込み、中で座ったり丸まって寝たりする
     perches: [
       {
-        id: 'box', zone: 'inside', base: new THREE.Vector3(-1.18, 0, -0.62), top: new THREE.Vector3(-1.35, 0.01, -1.3),
-        face: 0.25 - Math.PI, faceTop: 0.25 + Math.PI / 2, clear: 0.6, // 中では箱の長い辺に沿って（部屋の方を）向く
-        actions: { sleep: 2, sit: 3 }, down: new THREE.Vector3(-1.16, 0, -0.55),
+        id: 'box', zone: 'inside', base: around(0.7), top: new THREE.Vector3(BOX.x, 0.01, BOX.z),
+        face: BOX.rot - Math.PI, faceTop: BOX.rot + Math.PI / 2, clear: 0.6, // 中では箱の長い辺に沿って（部屋の方を）向く
+        actions: { sleep: 2, sit: 3 }, down: around(0.78),
       },
     ],
   };

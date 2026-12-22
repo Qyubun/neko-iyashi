@@ -59,6 +59,8 @@ const PROGRAMS = {
   groom: { loop: { Lick: 3, Scratching: 1 } }, // 座って足をなめる／後ろ足で耳をかく
   sniff: { loop: { Idle_5: 3, Idle_7: 2, Idle_6: 1 } }, // 地面のにおいを嗅ぐ
   eat: { enter: ['EatDrink_start'], loop: { Eating: 1 }, exit: ['EatDrink_end'] }, // かがんで食べる
+  drink: { enter: ['EatDrink_start'], loop: { Drinking: 1 }, exit: ['EatDrink_end'] }, // かがんで水を飲む
+  scratch: { loop: { SharpenClaws_Vert: 1 } }, // 立ち上がって柱で爪をとぐ
 };
 
 // 途中で打ち切ってよいクリップ（同じ姿勢のままくり返す動き）

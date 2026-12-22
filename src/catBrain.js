@@ -19,6 +19,8 @@ const DURATION = {
   groom: [6, 12],
   sniff: [4, 9],
   eat: [9, 12],
+  scratch: [5, 9],
+  drink: [6, 10],
 };
 
 // 次の行動の確率（重み）。数字が大きいほど選ばれやすい
@@ -30,11 +32,13 @@ const NEXT = {
   groom: { idle: 2, sit: 2, walk: 2, sleep: 2 },
   sniff: { walk: 4, idle: 2, sit: 1 },
   eat: { groom: 4, sit: 2, idle: 2 }, // 食べたあとは毛づくろいすることが多い
+  scratch: { idle: 2, walk: 3, groom: 1 },
+  drink: { groom: 3, sit: 2, walk: 2 },
 };
 
-const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ', jump: 'ジャンプ', eat: 'おやつ' };
-const PERCH_CHANCE = 0.3; // 歩いて行く先を「飛び乗れる場所」にする確率
-const POSE = { idle: 'stand', walk: 'stand', sit: 'sit', sleep: 'sleep', groom: 'groom', sniff: 'sniff', eat: 'eat' };
+const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ', jump: 'ジャンプ', eat: 'おやつ', scratch: '爪とぎ', drink: '水を飲む' };
+const PERCH_CHANCE = { inside: 0.45, garden: 0.3 }; // 歩いて行く先を「飛び乗れる場所」にする確率（部屋は家具が多いので高め）
+const POSE = { idle: 'stand', walk: 'stand', sit: 'sit', sleep: 'sleep', groom: 'groom', sniff: 'sniff', eat: 'eat', scratch: 'scratch', drink: 'drink' };
 
 const WALK_SPEED = 0.32; // 歩く速さ（m/秒）
 // 向きを変える速さの上限（ラジアン/秒）。歩きながらは弧を描いて、止まっているときはその場で回る
@@ -61,7 +65,12 @@ function timeMultiplier(hour, zone) {
 }
 
 // ラベル表示用の名前
-const PERCH_NAME = { box: '箱', sofa: 'ソファ', tower1: 'タワー', tower2: 'タワー', fenceBack: '塀', fenceRight: '塀' };
+const PERCH_NAME = {
+  box: '箱', sofa: 'ソファ', sofaBack: 'ソファの背', table: 'テーブル', bed: 'ベッド', cushion: 'クッション', basket: 'かご',
+  catSofa: '猫用ソファ', catBed: '猫用ベッド', engawa: '縁側', fenceBack: '塀', fenceRight: '塀',
+  tower1: 'タワーの中段', tower2: 'タワーのてっぺん', towerBox: 'タワーの箱の中', houseIn: '猫ハウスの中',
+  house1: '猫ハウス', house2: '猫ハウス', house3: '猫ハウス', carrier: 'キャリーの中',
+};
 
 function pickWeighted(table, mult = {}) {
   const entries = Object.entries(table).map(([name, w]) => [name, w * (mult[name] ?? 1)]);
@@ -125,6 +134,20 @@ export class CatBrain {
 
   // 次の状態へ移る
   enter(state) {
+    // 部屋の床で眠くなったら、たいていはお気に入りの寝床（ベッド・かご・猫ハウスなど）へ行って寝る
+    if (state === 'sleep' && !this.perch && this.zone === 'inside' && Math.random() < 0.75) {
+      const beds = this.#groundPerches('inside').filter((p) => (p.actions.sleep ?? 0) >= 3);
+      if (beds.length) {
+        const bed = beds[Math.floor(Math.random() * beds.length)];
+        this.state = 'walk';
+        this.petting = false;
+        this.arrival = { face: bed.face, perch: bed, then: 'sleep' };
+        this.#buildPath('inside', bed.base.clone());
+        this.cat.setPose('stand');
+        this.onChange?.('walk');
+        return;
+      }
+    }
     this.state = state;
     this.petting = false; // 姿勢が変わるときは撫でられるのも終わり（cat.setPose が後始末をする）
     if (state === 'walk') {
@@ -136,6 +159,18 @@ export class CatBrain {
     }
     this.cat.setPose(POSE[state]);
     this.onChange?.(state);
+  }
+
+  // アプリを開いたときに、もう寝床で寝ているところから始める
+  startAsleep() {
+    const beds = this.#groundPerches('inside').filter((p) => (p.actions.sleep ?? 0) >= 3);
+    if (beds.length && Math.random() < 0.8) {
+      const bed = beds[Math.floor(Math.random() * beds.length)];
+      this.cat.root.position.copy(bed.top);
+      this.cat.root.rotation.y = bed.faceTop ?? bed.face;
+      this.perch = bed;
+    }
+    this.enter('sleep');
   }
 
   // ===== 触れ合い =====
@@ -215,11 +250,17 @@ export class CatBrain {
       // なついていると、呼ばなくても自分からカメラの前へ来てこちらを見る
       target = visit.pos.clone();
       this.arrival = { face: visit.face, action: 'sit', extra: 4, attend: 6 };
-    } else if (dest === 'inside' && Math.random() < 0.25) {
+    } else if (dest === 'inside' && Math.random() < 0.2) {
       // 窓ぎわに座って庭を眺める
       target = new THREE.Vector3(0.88, 0, -1.55);
       this.arrival = { face: Math.PI, action: 'sit', extra: 8 };
-    } else if (Math.random() < PERCH_CHANCE && this.#groundPerches(dest).length) {
+    } else if (dest === 'inside' && this.world.inside.spots?.length && Math.random() < 0.25) {
+      // 爪とぎ・水飲みなど、部屋の中のお気に入りの場所
+      const spots = this.world.inside.spots;
+      const spot = spots[Math.floor(Math.random() * spots.length)];
+      target = spot.pos.clone();
+      this.arrival = { face: spot.face, action: spot.action };
+    } else if (Math.random() < PERCH_CHANCE[dest] && this.#groundPerches(dest).length) {
       // 飛び乗れる場所へ行く（着いたらジャンプ）
       const list = this.#groundPerches(dest);
       const perch = list[Math.floor(Math.random() * list.length)];
@@ -273,12 +314,16 @@ export class CatBrain {
   }
 
   // 飛び乗った場所で：向き直ってから、くつろぐ（または、さらに上の段へ）
-  #onPerch(perch, { leaving = false } = {}) {
+  #onPerch(perch, { leaving = false, then = null } = {}) {
     this.perch = perch;
     this.state = 'walk'; // 向き直りは「その場で歩く」処理を使う
     this.path = [];
-    const next = perch.next && !leaving && Math.random() < 0.6 ? this.#perchById(perch.next) : null;
-    if (next) {
+    // next はひとつの id か、id の配列（配列ならどれかを選ぶ）
+    const ids = [].concat(perch.next ?? []);
+    const next = ids.length && !leaving && Math.random() < 0.6 ? this.#perchById(ids[Math.floor(Math.random() * ids.length)]) : null;
+    if (then) {
+      this.arrival = { face: perch.faceTop, action: then }; // 寝るために来たので、そのまま寝る
+    } else if (next) {
       this.arrival = { face: next.face, perch: next };
     } else if (leaving) {
       this.arrival = { face: perch.faceTop, action: 'idle', extra: -3 }; // 少しだけ止まって、また降りる
@@ -448,7 +493,7 @@ export class CatBrain {
     if (a?.perch) {
       // 飛び乗る
       const perch = a.perch;
-      this.#startJump(perch.top, { up: true, clear: perch.clear }, () => this.#onPerch(perch));
+      this.#startJump(perch.top, { up: true, clear: perch.clear }, () => this.#onPerch(perch, { then: a.then }));
     } else if (a?.jumpDown) {
       // 飛び降りる（降りた先が下の段なら、そこで少し止まってからまた降りる）
       const p = a.jumpDown;

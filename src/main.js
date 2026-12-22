@@ -40,16 +40,16 @@ const daylight = createDaylight(scene);
 
 // 猫が知っておく世界：部屋と庭それぞれの歩ける範囲・障害物と、窓の通り道
 const world = {
-  inside: { bounds: room.bounds, obstacles: [...room.obstacles, ...furniture.obstacles] },
+  inside: { bounds: room.bounds, obstacles: [...room.obstacles, ...furniture.obstacles], spots: furniture.spots },
   garden: { bounds: garden.bounds, obstacles: garden.obstacles, spots: garden.spots },
   door: DOOR_PATH,
-  // 猫が飛び乗れる場所（箱・家具・塀の上）
+  // 猫が飛び乗れる場所（箱・家具・猫グッズ・縁側・塀の上）
   perches: [...room.perches, ...furniture.perches, ...garden.perches],
 };
 
 // ---- 猫 ----
 const cat = new Cat();
-cat.root.position.set(0.2, 0, 0.4);
+cat.root.position.set(0.2, 0, 0.6);
 cat.root.rotation.y = -2.4;
 scene.add(cat.root);
 
@@ -60,7 +60,8 @@ const brain = new CatBrain(cat, world, () => getHour(), {
   getCallSpot: () => rig.spot,
 });
 // 夜に開いたら、最初から寝ていることが多い
-brain.enter(Math.random() < brain.sleepiness() ? 'sleep' : 'idle');
+if (Math.random() < brain.sleepiness()) brain.startAsleep();
+else brain.enter('idle');
 
 // ---- カメラ（ボタンで切り替え） ----
 const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 30);
@@ -140,21 +141,34 @@ if (debug) {
   document.body.appendChild(el);
   brain.onChange = () => (el.textContent = `状態: ${brain.label}`);
   brain.onChange();
-  window.__neko = { cat, brain, camera, rig, daylight, world, bond, interaction, sound }; // ブラウザの開発ツールから触れるように
+  window.__neko = { cat, brain, camera, rig, daylight, world, bond, interaction, sound, scene, furniture, THREE }; // ブラウザの開発ツールから触れるように
 }
 
 // ---- 毎フレームの処理（1秒に約60回） ----
 const clock = new THREE.Clock();
+let simTime = 0; // 確認用に時間を早送りした分も含めた経過時間
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1); // タブを裏にしたあとの大ジャンプを防ぐ
-  const t = clock.elapsedTime;
+  frame(dt);
+});
+
+function frame(dt, draw = true) {
+  simTime += dt;
+  const t = simTime;
   brain.update(dt);
   cat.update(dt, t, { walkSpeed: brain.speed, turnRate: brain.turnRate, lookAt: camera.position });
   interaction.update(dt);
+  furniture.update(t); // カーテンのゆれなど
   sound.update(dt);
   updateNoise(dt);
   showCatWhere(isCatOnScreen() ? null : brain.zone);
   irLight.position.copy(camera.position);
   irLight.intensity = filters.look === 'night' ? 7 : 0;
-  renderer.render(scene, camera);
-});
+  if (draw) renderer.render(scene, camera);
+}
+
+// 確認用（?debug のときだけ）：秒数ぶん時間を早送りする
+if (debug) window.__neko.step = (sec) => {
+  const n = Math.round(sec * 30);
+  for (let i = 0; i < n; i++) frame(1 / 30, i === n - 1);
+};
