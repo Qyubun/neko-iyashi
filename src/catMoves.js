@@ -4,7 +4,10 @@
 //   roll … 体ごと背骨のまわりに転がす（ラジアン。-1.57 で横向きから仰向けになる）
 //   lift … 体を上げ下げする（m）
 //   turn … [骨, x, y, z]  その骨から先を回す（x:うなずく y:左右を向く z:かしげる）
-//   aim  … [骨, 次の骨, x, y, z]  その骨が指す方向を決める（脚を曲げ伸ばしするのに使う）
+//   legs … { fL: [上の骨, 下の骨, 足先], ... }  脚の3本の骨が指す方向を決める（仰向けの脚に使う）
+//          方向だけだと骨がねじれるので、ひざ・ひじの「曲がる軸」も立った形（learnRest）に合わせる
+//   head … { nose: [x, y, z], crown: [x, y, z], neck: [x, y, z] }  鼻先・頭のてっぺん・首が向く方向を決める
+//          legs があるときは「先に脚をたたむ → それから体が転がる」の順に動く
 //   feet … { fL: [x, y, z], ... }  足先を、もとの位置からこれだけ動かした所に置く（関節は計算で曲げる＝IK）
 //          体を動かしても足が床からずれないよう、[0,0,0] なら「そこに踏んばったまま」になる
 //   face … { mouth, tongue, lids, ears } 口を開ける・舌を出す・目を閉じる・耳を倒す（0〜1）
@@ -20,7 +23,6 @@ const parentQ = new THREE.Quaternion();
 const q = new THREE.Quaternion();
 const a = new THREE.Vector3();
 const b = new THREE.Vector3();
-const NONE = new THREE.Quaternion();
 
 // 骨を、世界の向きで q だけ回す
 function rotateBone(bone, world) {
@@ -78,6 +80,65 @@ function moveFace(bones, f, w, size) {
 
 const LEGS = { fL: ['hip_fL', 'leg_fL', 'foot_fL'], fR: ['hip_fR', 'leg_fR', 'foot_fR'], bL: ['hip_bL', 'leg_bL', 'foot_bL'], bR: ['hip_bR', 'leg_bR', 'foot_bR'] };
 
+// ----- 骨の向きを、立った形をもとに決める -----
+
+const CHAIN = (k) => [`hip_${k}`, `leg_${k}`, `foot_${k}`, `claw_${k}`];
+
+// 骨の方向 dir と、関節の曲がる軸 hinge から、向きを表す行列を作る
+function frame(dir, hinge) {
+  const y = dir.clone().normalize();
+  const x = hinge.clone().addScaledVector(y, -hinge.dot(y)).normalize();
+  return new THREE.Matrix4().makeBasis(x, y, x.clone().cross(y));
+}
+
+// 立った形（Idle_8 の最初）を覚える。猫を読み込んだときに1回だけ呼ぶ
+export function learnRest(model, bones) {
+  model.updateMatrixWorld(true);
+  model.getWorldQuaternion(modelQ);
+  const inv = modelQ.clone().invert();
+  const own = (bone) => inv.clone().multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
+  const rest = { head: own(bones.head) };
+  for (const k in LEGS) {
+    const p = CHAIN(k).map((n) => new THREE.Vector3().setFromMatrixPosition(bones[n].matrixWorld));
+    const dirs = [0, 1, 2].map((i) => p[i + 1].clone().sub(p[i]).applyQuaternion(inv).normalize());
+    const hinge = dirs[0].clone().cross(dirs[1]);
+    // 「骨の方向と軸」から「骨そのものの向き」への差
+    rest[k] = dirs.map((d, i) => new THREE.Quaternion().setFromRotationMatrix(frame(d, hinge)).invert().multiply(own(bones[CHAIN(k)[i]])));
+  }
+  model.userData.rest = rest;
+}
+
+// 骨の、猫の体から見た向きを to に近づける（k=1 でぴったり）
+function setBone(bone, to, k) {
+  const now = bone.getWorldQuaternion(new THREE.Quaternion());
+  const want = now.clone().slerp(modelQ.clone().multiply(to), k);
+  rotateBone(bone, want.multiply(now.invert()));
+}
+
+// back … 体があとどれだけ転がり残しているか。上になっている脚は、その分だけ体と一緒に戻しておく
+function bendLeg(model, bones, k, dirs, w, back) {
+  const d = dirs.map((v) => new THREE.Vector3(...v).normalize());
+  if (dirs[0][0] > 0) for (const v of d) v.applyAxisAngle(AXES[2], back);
+  const hinge = d[0].clone().cross(d[1]);
+  model.userData.rest[k].forEach((diff, i) => setBone(bones[CHAIN(k)[i]], new THREE.Quaternion().setFromRotationMatrix(frame(d[i], hinge)).multiply(diff), w));
+}
+
+// 首と頭で半分ずつ回して、顔を決めた方へ向ける
+function turnHead(model, bones, { nose, crown, neck }, w) {
+  const z = new THREE.Vector3(...nose).normalize();
+  const y = new THREE.Vector3(...crown);
+  y.addScaledVector(z, -y.dot(z)).normalize();
+  const to = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(y.clone().cross(z), y, z)).multiply(model.userData.rest.head);
+  const now = bones.head.getWorldQuaternion(new THREE.Quaternion());
+  const delta = modelQ.clone().multiply(to).multiply(now.invert());
+  if (delta.w < 0) delta.set(-delta.x, -delta.y, -delta.z, -delta.w);
+  rotateBone(bones.neck, new THREE.Quaternion().slerp(delta, 0.45 * w));
+  a.setFromMatrixPosition(bones.head.matrixWorld).sub(b.setFromMatrixPosition(bones.neck.matrixWorld)).normalize();
+  b.set(...neck).normalize().applyQuaternion(modelQ);
+  rotateBone(bones.neck, new THREE.Quaternion().slerp(q.setFromUnitVectors(a, b), w));
+  setBone(bones.head, to, w);
+}
+
 // size … 骨格の大きさ（大人の猫が1、子猫は0.58）。動かす距離に掛ける
 export function applyPose(model, bones, pose, w = 1, size = 1) {
   if (w <= 0.001) return;
@@ -96,7 +157,8 @@ export function applyPose(model, bones, pose, w = 1, size = 1) {
     base.position.add(a.applyQuaternion(base.parent.getWorldQuaternion(parentQ).invert().multiply(modelQ)));
     base.updateMatrixWorld(true);
   }
-  if (pose.roll) spin(base, 2, pose.roll * w);
+  const turned = pose.legs ? THREE.MathUtils.smoothstep(w, 0.12, 1) : w; // 体がどこまで転がったか
+  if (pose.roll) spin(base, 2, pose.roll * turned);
   if (pose.pitch) spin(base, 0, pose.pitch * w);
   if (pose.yaw) spin(base, 1, pose.yaw * w);
   for (const [name, x = 0, y = 0, z = 0] of pose.turn ?? []) {
@@ -105,13 +167,8 @@ export function applyPose(model, bones, pose, w = 1, size = 1) {
     spin(bone, 1, y * w);
     spin(bone, 2, z * w);
   }
-  for (const [name, next, x, y, z] of pose.aim ?? []) {
-    const bone = bones[name];
-    a.setFromMatrixPosition(bones[next].matrixWorld).sub(b.setFromMatrixPosition(bone.matrixWorld)).normalize();
-    b.set(x, y, z).applyQuaternion(modelQ).normalize();
-    q.setFromUnitVectors(a, b);
-    rotateBone(bone, NONE.identity().slerp(q, w).clone());
-  }
+  if (pose.head) turnHead(model, bones, pose.head, w);
+  for (const k in pose.legs) bendLeg(model, bones, k, pose.legs[k], THREE.MathUtils.smoothstep(w, 0, 0.6), -pose.roll * (1 - turned));
   const unit = size * model.getWorldScale(a).x;
   for (const k in pose.feet) {
     const [x, y, z] = pose.feet[k];
@@ -126,36 +183,44 @@ const smooth = (x) => THREE.MathUtils.smoothstep(x, 0, 1);
 
 // ===== 寝転がる形 =====
 
-// へそ天：仰向けで、前足は胸の上でくたっと曲げ、後ろ足は開いて投げ出す
+// 仰向け。本物の猫の写真をもとにした形：
+//   ・後ろ足は、ひざと足首をしっかり曲げて、カエルのように外へ倒す（ピンと伸ばさない）
+//   ・前足は手首がくたっと折れる。左右で形がちがう
+//   ・頭は横を下にして床につけ、体は少し「く」の字に曲がる
+// 仰向けでは体の左右が入れ替わり、左の脚が -x の側に来ることに注意
 //   awake  … 0:眠っている 〜 1:起きてこちらを見ている  paddle … 前足をちょいちょい動かす強さ（0〜1）
 export function bellyUp(t, { awake = 0, paddle = 0 } = {}) {
   const mix = (asleep, up) => asleep + (up - asleep) * awake;
+  const mix3 = (p, q) => p.map((v, i) => mix(v, q[i]));
   const breath = sin(t * 1.7) * 0.012;
-  const p = (k, s) => paddle * sin(t * 9 + k) * s; // 前足をちょいちょい動かす
-  const tw = sin(t * 0.6) * 0.04 + paddle * 0.06 * sin(t * 5);
+  // 起きているときは、ときどき体をくねらせる（ずっと同じ調子では動かさない）
+  const mood = awake * smooth(sin(t * 0.55) * 1.4 + 0.2);
+  const sway = mood * sin(t * 1.5);
+  const reach = mood * smooth(sin(t * 0.75) * 1.5); // 片方の前足を、のびーっと伸ばす
+  const p = (k) => paddle * sin(t * 6 + k); // 前足をちょいちょい動かす
+  const tw = sin(t * 0.6) * 0.04;
   return {
-    roll: mix(-1.5, -1.25),
+    roll: mix(-1.5, -1.3) + sway * 0.2,
     lift: 0.006,
     turn: [
-      ['spine_03', breath, 0, 0],
-      ['neck', -0.42, mix(0.3, -0.1), mix(0.2, 0.5)],
-      ['head', mix(-0.15, 0), 0, mix(0.3, 0.6)],
+      ['spine_02', 0, mix(0.04, 0.08) + sway * 0.07, 0],
+      ['spine_03', breath, mix(0.04, 0.08) + sway * 0.09, mix(0.05, 0.1)],
+      ['spine_04', 0, mix(0.05, 0.09) + sway * 0.09, mix(0.06, 0.12)],
+      ['spine_05', 0, mix(0.05, 0.09), mix(0.06, 0.12)],
+      ['tail_03', 0, sway * 0.15, 0], ['tail_05', 0, sin(t * 1.1) * 0.12 * (0.3 + awake), 0],
     ],
-    aim: [
-      ['hip_fL', 'leg_fL', 0.45, 0.35 + tw, -0.5],
-      ['leg_fL', 'foot_fL', 0.05, 0.75 + p(0, 0.3), 0.55],
-      ['foot_fL', 'claw_fL', -0.1, -0.1 + p(0.5, 0.5), 0.9],
-      ['hip_fR', 'leg_fR', -0.45, 0.35 - tw, -0.5],
-      ['leg_fR', 'foot_fR', -0.05, 0.75 + p(2.6, 0.3), 0.55],
-      ['foot_fR', 'claw_fR', 0.1, -0.1 + p(3.1, 0.5), 0.9],
-      ['hip_bL', 'leg_bL', 0.8, 0.35, 0.45],
-      ['leg_bL', 'foot_bL', 0.3, 0.45, -0.75],
-      ['foot_bL', 'claw_bL', 0.35, 0.35, -0.7],
-      ['hip_bR', 'leg_bR', -0.8, 0.35, 0.45],
-      ['leg_bR', 'foot_bR', -0.3, 0.45 + tw, -0.75],
-      ['foot_bR', 'claw_bR', -0.35, 0.35, -0.7],
-    ],
-    face: { lids: mix(1, 0.25), ears: 0.5 },
+    head: {
+      nose: mix3([0.25, 0.3, 0.9], [0.1 + sway * 0.25, 0.12, 0.98]),
+      crown: mix3([0.6, -0.8, 0.2], [0.9, -0.4 + sway * 0.12, 0]),
+      neck: mix3([0, 0.35, 1], [0.12, 0.3, 1]),
+    },
+    legs: {
+      fL: [[-0.5, 0.4, -0.75], [0.12, 0.85 + p(0) * 0.12, 0.5 + p(0) * 0.35 - sway * 0.3], [0.15, 0.3 + p(0.6) * 0.35, -0.9]],
+      fR: [[0.62, 0.35 + reach * 0.25, -0.7 + reach * 0.45], [0.2, 0.75 + p(2.6) * 0.12, 0.6 + p(2.6) * 0.35], [0.05, 0.35 + p(3.2) * 0.35, -0.85 + reach * 0.9]],
+      bL: [[-0.8, 0.3 + tw, 0.55], [0.3, 0.42, -0.8], [-0.12, 0.75, 0.6 + sway * 0.25]],
+      bR: [[0.88, 0.2 - tw, 0.5], [-0.12, 0.42, -0.85 - sway * 0.2], [0.25, 0.75, 0.6]],
+    },
+    face: { lids: mix(1, 0.15), ears: 0.15 },
   };
 }
 

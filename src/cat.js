@@ -32,7 +32,7 @@
 
 import * as THREE from 'three';
 import { loadCat } from './catModel.js';
-import { applyPose, bellyUp, curl, knead, wiggle, yawn, lickLens, rubLean, PET, Layer, lidClosed } from './catMoves.js';
+import { applyPose, bellyUp, learnRest, curl, knead, wiggle, yawn, lickLens, rubLean, PET, Layer, lidClosed } from './catMoves.js';
 import { addCollar } from './collar.js';
 
 const GRAVITY = 9.8;
@@ -61,7 +61,7 @@ const SLEEP_SIDE = { base: 'side', asleep: true, loop: { Lie_side_sleep: 1 } };
 // アンモニャイト：頭としっぽがくっつくくらい、まん丸になって眠る
 const SLEEP_CURL = { base: 'side', asleep: true, loop: { Lie_side_sleep: 1 }, move: (t) => curl(t), in: 2.5, out: 1.2, name: 'curl' };
 const rolled = (t, cat) => bellyUp(t, { awake: cat.awake, paddle: cat.paddle });
-const ROLL = { base: 'side', hold: ['Lie_side_loop_2', 2.4], loop: { Lie_side_loop_2: 1 }, move: rolled, in: 1.5, out: 1.1, slow: true };
+const ROLL = { base: 'side', hold: ['Lie_side_loop_2', 2.4], loop: { Lie_side_loop_2: 1 }, move: rolled, in: 1.9, out: 1.3, slow: true };
 const PROGRAMS = {
   stand: {
     // Idle_3は鳴く、Idle_4は伸び、Scratchingは後ろ足で耳をかく
@@ -242,6 +242,11 @@ export class Cat {
       if (this.collarColor) this.#putCollar();
       this.mixer = new THREE.AnimationMixer(this.model);
       this.clips = Object.fromEntries(gltf.animations.map((c) => [c.name, c]));
+      // 立った形の骨の向きを覚えておく（仰向けの脚を、正しい向きに曲げるために使う）
+      this.mixer.clipAction(this.clips.Idle_8).play();
+      this.mixer.update(0);
+      learnRest(this.model, this.bones);
+      this.mixer.stopAllAction();
       this.ready = true;
       this.#play('Idle_8'); // はじめは静かに立っている
     } catch (e) {
