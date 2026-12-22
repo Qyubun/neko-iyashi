@@ -207,6 +207,12 @@ body.switching #noise {
   opacity: 0.55;
 }
 
+/* ねこじゃらしで遊んでいる間の「やめる」ボタン（遊んでいるとわかるよう色をつける） */
+#controls button.active {
+  background: rgba(196, 106, 130, 0.7);
+  border-color: rgba(255, 210, 225, 0.8);
+}
+
 /* ===== 音のオン・オフ ===== */
 
 #sound-btn {

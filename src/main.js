@@ -6,6 +6,7 @@ import './style.css';
 import { createRoom, DOOR_PATH } from './room.js';
 import { createGarden } from './garden.js';
 import { createFurniture } from './furniture.js';
+import { createToys } from './toys.js';
 import { Cat } from './cat.js';
 import { CatBrain } from './catBrain.js';
 import { CameraRig } from './cameras.js';
@@ -14,6 +15,7 @@ import { getNow, getHour } from './gameTime.js';
 import { updateClock, setupFilters, updateNoise, showCamera, showCatWhere } from './hud.js';
 import { Bond } from './bond.js';
 import { setupInteraction } from './interaction.js';
+import { setupWandPlay } from './wandPlay.js';
 import { SoundSystem } from './sound.js';
 
 // ---- 描画の準備 ----
@@ -47,6 +49,10 @@ const world = {
   perches: [...room.perches, ...furniture.perches, ...garden.perches],
 };
 
+// 床のおもちゃ（ボール・ネズミ・毛糸玉・ねこじゃらし）。壁と家具に当たると跳ね返る
+const toys = createToys(world.inside.obstacles);
+scene.add(toys.group);
+
 // ---- 猫 ----
 const cat = new Cat();
 cat.root.position.set(0.2, 0, 0.6);
@@ -58,6 +64,7 @@ const bond = new Bond(); // なつき度（この端末に保存）
 const brain = new CatBrain(cat, world, () => getHour(), {
   getAffection: () => bond.ratio,
   getCallSpot: () => rig.spot,
+  toys,
 });
 // 夜に開いたら、最初から寝ていることが多い
 if (Math.random() < brain.sleepiness()) brain.startAsleep();
@@ -134,6 +141,14 @@ showSound();
 const debug = new URLSearchParams(location.search).has('debug');
 const interaction = setupInteraction({ cat, brain, bond, camera, rig, scene, canvas, isCatOnScreen, sound, debug });
 
+// ---- 遊ぶ（画面をなぞって、ねこじゃらしを振る） ----
+const wandPlay = setupWandPlay({
+  canvas, camera, rig, toys, brain, bond,
+  toast: interaction.toast,
+  setPetting: interaction.setPetting,
+  onBond: interaction.gain,
+});
+
 // 開発中の確認用に、URLの最後に ?debug を付けると今の行動を表示する
 if (debug) {
   const el = document.createElement('div');
@@ -141,7 +156,7 @@ if (debug) {
   document.body.appendChild(el);
   brain.onChange = () => (el.textContent = `状態: ${brain.label}`);
   brain.onChange();
-  window.__neko = { cat, brain, camera, rig, daylight, world, bond, interaction, sound, scene, furniture, THREE }; // ブラウザの開発ツールから触れるように
+  window.__neko = { cat, brain, camera, rig, daylight, world, bond, interaction, sound, scene, furniture, toys, wandPlay, THREE }; // ブラウザの開発ツールから触れるように
 }
 
 // ---- 毎フレームの処理（1秒に約60回） ----
@@ -156,8 +171,10 @@ function frame(dt, draw = true) {
   simTime += dt;
   const t = simTime;
   brain.update(dt);
-  cat.update(dt, t, { walkSpeed: brain.speed, turnRate: brain.turnRate, lookAt: camera.position });
+  cat.update(dt, t, { walkSpeed: brain.speed, turnRate: brain.turnRate, lookAt: camera.position, watch: brain.watch });
+  toys.update(dt);
   interaction.update(dt);
+  wandPlay.update(dt);
   furniture.update(t); // カーテンのゆれなど
   sound.update(dt);
   updateNoise(dt);

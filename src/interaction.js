@@ -106,6 +106,8 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
   };
 
   // ---- 撫でる（猫の上をなぞる） ----
+  // 「遊ぶ」でねこじゃらしを持っているあいだは、なぞる操作をそちらに使うので撫でられない
+  let petEnabled = true;
   const ptr = { down: false, x: 0, y: 0, dist: 0, lastStroke: -99 };
   let now = 0;
   canvas.addEventListener('pointerdown', (e) => {
@@ -120,7 +122,7 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
     }
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (!ptr.down) return;
+    if (!ptr.down || !petEnabled) return;
     const moved = Math.hypot(e.clientX - ptr.x, e.clientY - ptr.y);
     ptr.x = e.clientX;
     ptr.y = e.clientY;
@@ -194,7 +196,7 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
     if (!stroking && brain.petting) brain.setPetting(false);
 
     // 撫でられそうなときだけ、やり方を小さく表示する
-    hintEl.classList.toggle('visible', !brain.petting && brain.canPet && catIsNear());
+    if (petEnabled) hintEl.classList.toggle('visible', !brain.petting && brain.canPet && catIsNear());
 
     // おやつ：食べている間、粒が1つずつ減っていく
     if (bowl.visible) {
@@ -215,7 +217,15 @@ export function setupInteraction({ cat, brain, bond, camera, rig, scene, canvas,
     cat.fondness = bond.ratio;
   }
 
-  return { update };
+  return {
+    update,
+    toast,
+    gain,
+    setPetting(on) {
+      petEnabled = on;
+      if (!on) ptr.down = false;
+    },
+  };
 }
 
 // 「1時間20分」「15分」のような表示

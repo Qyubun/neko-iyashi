@@ -7,9 +7,11 @@
 // ときどき箱・家具・塀の上などへジャンプで乗り（perches）、上でくつろいでから飛び降りる
 // 呼ばれたら（気分となつき度しだいで）カメラの前へ来る。おやつを置くと食べに来る
 // 撫でられているあいだはその場にとどまるが、長く撫でられすぎると満足して離れていく
+// ときどき床のおもちゃで遊ぶ（遊び方は catPlay.js）。「遊ぶ」ボタンのねこじゃらしにも反応する
 // 見た目の動かし方は cat.js に任せ、ここでは「何をするか」「どこへ行くか」だけを決める
 
 import * as THREE from 'three';
+import { CatPlay } from './catPlay.js';
 
 // 各状態の長さ（秒）：[最短, 最長]
 const DURATION = {
@@ -25,20 +27,21 @@ const DURATION = {
 
 // 次の行動の確率（重み）。数字が大きいほど選ばれやすい
 const NEXT = {
-  idle: { walk: 5, sit: 2, groom: 2, sleep: 1, sniff: 1 },
-  walk: { idle: 3, sit: 4, groom: 1, sleep: 2, sniff: 2 },
-  sit: { idle: 2, walk: 3, groom: 3, sleep: 2 },
+  idle: { walk: 5, sit: 2, groom: 2, sleep: 1, sniff: 1, play: 2.6 },
+  walk: { idle: 3, sit: 4, groom: 1, sleep: 2, sniff: 2, play: 2.2 },
+  sit: { idle: 2, walk: 3, groom: 3, sleep: 2, play: 0.9 },
   sleep: { idle: 3, groom: 2, walk: 1 },
   groom: { idle: 2, sit: 2, walk: 2, sleep: 2 },
   sniff: { walk: 4, idle: 2, sit: 1 },
   eat: { groom: 4, sit: 2, idle: 2 }, // 食べたあとは毛づくろいすることが多い
   scratch: { idle: 2, walk: 3, groom: 1 },
   drink: { groom: 3, sit: 2, walk: 2 },
+  play: { groom: 3, sit: 2, idle: 2, walk: 1, sleep: 1 }, // 遊んだあとは毛づくろいして落ち着く
 };
 
-const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ', jump: 'ジャンプ', eat: 'おやつ', scratch: '爪とぎ', drink: '水を飲む' };
+const LABEL = { idle: '待機', walk: '歩く', sit: '座る', sleep: '寝る', groom: '毛づくろい', sniff: 'においを嗅ぐ', jump: 'ジャンプ', eat: 'おやつ', scratch: '爪とぎ', drink: '水を飲む', play: '遊ぶ' };
 const PERCH_CHANCE = { inside: 0.45, garden: 0.3 }; // 歩いて行く先を「飛び乗れる場所」にする確率（部屋は家具が多いので高め）
-const POSE = { idle: 'stand', walk: 'stand', sit: 'sit', sleep: 'sleep', groom: 'groom', sniff: 'sniff', eat: 'eat', scratch: 'scratch', drink: 'drink' };
+const POSE = { idle: 'stand', walk: 'stand', sit: 'sit', sleep: 'sleep', groom: 'groom', sniff: 'sniff', eat: 'eat', scratch: 'scratch', drink: 'drink', play: 'alert' };
 
 const WALK_SPEED = 0.32; // 歩く速さ（m/秒）
 // 向きを変える速さの上限（ラジアン/秒）。歩きながらは弧を描いて、止まっているときはその場で回る
@@ -52,12 +55,13 @@ const isDaytime = (h) => h >= 8 && h < 16;
 // 猫は明け方と夕方に活発になり、昼と夜はよく寝る。夜の庭からは家に帰りたがる
 function timeMultiplier(hour, zone) {
   let m = {};
-  if (hour >= 23 || hour < 5) m = { sleep: 4, walk: 0.4, idle: 0.6, groom: 0.7, sit: 0.8 }; // 深夜
-  else if (hour < 8) m = { walk: 2, sleep: 0.5, idle: 1.2 }; // 明け方：運動会
-  else if (hour >= 11 && hour < 15) m = { sleep: 2.2, sit: 1.3, walk: 0.7 }; // 昼：昼寝・日向ぼっこ
-  else if (hour >= 17 && hour < 20) m = { walk: 1.8, sleep: 0.6, groom: 1.3 }; // 夕方：活発
+  if (hour >= 23 || hour < 5) m = { sleep: 4, walk: 0.4, idle: 0.6, groom: 0.7, sit: 0.8, play: 0.3 }; // 深夜
+  else if (hour < 8) m = { walk: 2, sleep: 0.5, idle: 1.2, play: 2.5 }; // 明け方：運動会
+  else if (hour >= 11 && hour < 15) m = { sleep: 2.2, sit: 1.3, walk: 0.7, play: 0.6 }; // 昼：昼寝・日向ぼっこ
+  else if (hour >= 17 && hour < 20) m = { walk: 1.8, sleep: 0.6, groom: 1.3, play: 2 }; // 夕方：活発
   if (zone === 'inside') m.sniff = (m.sniff ?? 1) * 0.2; // 部屋の中ではあまり嗅がない
   if (zone === 'garden') {
+    m.play = 0; // おもちゃは部屋にしかない
     m.sniff = (m.sniff ?? 1) * 2.5;
     if (isNight(hour)) Object.assign(m, { walk: 3, sleep: 0.2 }); // 夜の庭は落ち着かない
   }
@@ -87,7 +91,8 @@ export class CatBrain {
   // getHour：今の時刻(0〜24)を返す関数
   // getAffection：なつき度(0〜1)を返す関数
   // getCallSpot：今見ているカメラの前の場所 { zone, pos, face } を返す関数
-  constructor(cat, world, getHour = () => 12, { getAffection = () => 0.2, getCallSpot = null } = {}) {
+  // toys：床のおもちゃ（toys.js）
+  constructor(cat, world, getHour = () => 12, { getAffection = () => 0.2, getCallSpot = null, toys = null } = {}) {
     this.cat = cat;
     this.world = world;
     this.getHour = getHour;
@@ -108,6 +113,8 @@ export class CatBrain {
     this.onChange = null; // 状態が変わったときに知らせる先（画面表示用）
     this.perch = null; // 今乗っている場所（床や地面にいるときは null）
     this.jumpPlan = null; // これから飛ぶジャンプ
+    this.play = toys ? new CatPlay(this, toys) : null; // おもちゃ遊び
+    this.watch = null; // 目で追っているもの（遊んでいるときのおもちゃ）
   }
 
   // 今いる場所：'inside'（部屋） か 'garden'（庭）
@@ -117,7 +124,8 @@ export class CatBrain {
 
   get label() {
     const on = this.perch ? `${PERCH_NAME[this.perch.id] ?? ''}の上・` : '';
-    return `${this.zone === 'garden' ? '庭' : '部屋'}・${on}${LABEL[this.state]}${this.petting ? '・なでられ中' : ''}`;
+    const what = this.state === 'play' && this.play?.active ? this.play.label : LABEL[this.state];
+    return `${this.zone === 'garden' ? '庭' : '部屋'}・${on}${what}${this.petting ? '・なでられ中' : ''}`;
   }
 
   // 今の時刻での眠たさ（0〜1）。アプリを開いたとき寝ているかどうかに使う
@@ -134,6 +142,17 @@ export class CatBrain {
 
   // 次の状態へ移る
   enter(state) {
+    this.#stopPlay();
+    // 遊ぶ：部屋の床にいて、遊べるおもちゃがあるときだけ（なければ、ぼんやりする）
+    if (state === 'play') {
+      if (!this.perch && this.zone === 'inside' && this.play?.start()) {
+        this.state = 'play';
+        this.petting = false;
+        this.onChange?.('play');
+        return;
+      }
+      state = 'idle';
+    }
     // 部屋の床で眠くなったら、たいていはお気に入りの寝床（ベッド・かご・猫ハウスなど）へ行って寝る
     if (state === 'sleep' && !this.perch && this.zone === 'inside' && Math.random() < 0.75) {
       const beds = this.#groundPerches('inside').filter((p) => (p.actions.sleep ?? 0) >= 3);
@@ -215,6 +234,7 @@ export class CatBrain {
 
   // spot へ向かう。ジャンプ中なら着地してから、高い所にいたら降りてから
   #approach(spot, arrival) {
+    this.#stopPlay();
     // （着地した直後の処理の中では jumpPlan が空になっているので、そのまま向かってよい）
     if (this.state === 'jump' && this.jumpPlan) {
       this.pending = () => this.#approach(spot, arrival);
@@ -231,6 +251,82 @@ export class CatBrain {
     this.#buildPath(spot.zone, spot.pos.clone());
     this.cat.setPose('stand');
     this.onChange?.('walk');
+  }
+
+  // ===== おもちゃ遊び =====
+
+  // 「遊ぶ」ボタン：ねこじゃらしで遊びに来る
+  // 戻り値：'come'（来る）'sleeping'（寝ていて気づかない）'busy'（おやつに夢中）
+  startWandPlay() {
+    if (!this.play) return 'busy';
+    if (this.goingForTreat) return 'busy';
+    if (this.state === 'play' && this.play.wandMode) return 'come';
+    if (this.state === 'sleep' && Math.random() > 0.25 + 0.4 * this.getAffection()) return 'sleeping';
+    const wand = this.play.toys.wand;
+    if (this.state === 'jump' && this.jumpPlan) {
+      this.pending = () => this.startWandPlay();
+      return 'come';
+    }
+    if (this.perch || this.zone !== 'inside') {
+      // 高い所や庭にいたら、まず部屋の床のねこじゃらしの近くまで来る
+      this.#approach({ zone: 'inside', pos: this.#nearFree(wand.pos) }, { play: 'wand' });
+      return 'come';
+    }
+    this.#beginWand();
+    return 'come';
+  }
+
+  #beginWand() {
+    this.#stopPlay();
+    this.state = 'play';
+    this.petting = false;
+    this.play.startWand();
+    this.onChange?.('play');
+  }
+
+  // 「遊ぶ」をやめた：ねこじゃらしで遊んでいたら、ほかのことへ
+  stopWandPlay() {
+    if (this.state === 'play' && this.play.wandMode) this.endPlay();
+    else if (this.arrival?.play) this.enter('sit'); // 遊びに向かっている途中なら、その場で座る
+  }
+
+  // 遊び終えた（catPlay.js から呼ばれる）
+  endPlay() {
+    this.play.stop();
+    this.state = 'idle'; // #stopPlay がもう一度止めないように
+    this.enter(this.#pickNext('play'));
+  }
+
+  #stopPlay() {
+    if (this.state === 'play' && this.play?.active) this.play.stop();
+    this.watch = null;
+  }
+
+  // p の近くで、猫が立てる場所
+  #nearFree(p) {
+    for (let r = 0.3; r < 1.5; r += 0.2) {
+      for (let a = 0; a < 6.28; a += 0.8) {
+        const q = new THREE.Vector3(p.x + Math.sin(a) * r, 0, p.z + Math.cos(a) * r);
+        if (this.isFree(q)) return q;
+      }
+    }
+    return new THREE.Vector3(0, 0, 0.5);
+  }
+
+  // 部屋の床のその点に、猫が立てるか（歩ける範囲の中で、家具と重ならない）
+  isFree(p, zone = 'inside') {
+    const { bounds, obstacles } = this.world[zone];
+    if (p.x < bounds.minX || p.x > bounds.maxX || p.z < bounds.minZ || p.z > bounds.maxZ) return false;
+    return !obstacles.some((o) => p.x > o.minX - 0.05 && p.x < o.maxX + 0.05 && p.z > o.minZ - 0.05 && p.z < o.maxZ + 0.05);
+  }
+
+  // catPlay.js が使う道順と向き変え
+  route(a, b, zone) {
+    return this.#route(a, b, zone);
+  }
+
+  steer(dt, want, maxRate) {
+    return this.#steer(dt, want, maxRate);
   }
 
   // ===== どこへ行くかを決める =====
@@ -306,6 +402,7 @@ export class CatBrain {
   // ===== ジャンプ =====
   // 立ち上がってから to へ飛ぶ。着地したら done を呼ぶ
   #startJump(to, opts, done) {
+    this.#stopPlay();
     this.state = 'jump';
     this.speed = 0;
     this.jumpPlan = { to, opts, done, started: false };
@@ -412,6 +509,11 @@ export class CatBrain {
       return;
     }
 
+    if (this.state === 'play') {
+      this.play.update(dt);
+      return;
+    }
+
     if (this.state === 'walk') {
       // 座っている・寝ているところから立ち上がる途中は、まだ動かない
       if (!this.cat.canMove) {
@@ -511,6 +613,8 @@ export class CatBrain {
           this.enter(this.#pickNext('walk'));
         }
       });
+    } else if (a?.play) {
+      this.#beginWand(); // ねこじゃらしの近くまで来たので、遊び始める
     } else if (a?.action) {
       this.enter(a.action);
       this.timer += a.extra ?? 0;

@@ -43,3 +43,9 @@ npm run dev:phone  # 同じWi-FiのスマホでもURLを開ける
   - テクスチャ：Rough Linen / Stretch Poplin / Knitted Fleece / Wool Boucle / Oak Veneer 01
 - ソファ・ベッド・テーブル・本棚・カーテン・縁側の形は、プログラム（`src/furniture.js`、`src/garden.js`）で作っている。
 - 作り直し方：Poly Haven の素材を `assets-src/polyhaven/`、付属品を `assets-src/x/acc/a/`（どちらも Git には入らない）に置いて `bash tools/prep-props.sh` を実行する。
+
+## おもちゃと遊び
+
+- 床のおもちゃ（ボール・穴あきボール・ネズミ・毛糸玉・ねこじゃらし）は `src/toys.js`。ボールは転がり、ネズミはすべり、壁や家具に当たると跳ね返る。毛糸玉とねこじゃらしはプログラムで作っている（ねこじゃらしの糸は、点をつないだひもの計算で揺れる）。
+- 猫の遊び方（近づく → 身を低くして狙う → 飛びかかる → 前足で叩く → 追いかける）は `src/catPlay.js`。
+- 「遊ぶ」ボタンを押すと、画面をなぞってねこじゃらしを振れる（`src/wandPlay.js`）。房をつかまえると、なつき度が少し上がる。

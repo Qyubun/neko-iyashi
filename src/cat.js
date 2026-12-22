@@ -18,6 +18,8 @@
 //   cat.fondness        … なつき度（0〜1）。大きいほどよくこちらを見て、ゆっくりまばたきをする
 //   cat.say(秒)         … その秒数だけ口を開ける（鳴き声に合わせる）
 //   cat.onClip          … クリップが切り替わるたびに名前を知らせる先（音を鳴らすのに使う）
+//   cat.strike(名前, 姿勢) … 遊びの動き（飛びかかる・前足で叩く）を今すぐ流す。終わったら「姿勢」に戻る
+//   cat.clipName / cat.clipTime … 今流しているクリップの名前と、始まってからの秒数
 //
 // 猫の正面は +z 方向。単位はメートル
 
@@ -25,7 +27,13 @@ import * as THREE from 'three';
 import { loadCatModel } from './catModel.js';
 
 const SCALE = 0.95; // モデルの大きさ（1でおよそ体長45cm・しっぽ込み78cm）
-const WALK_NATURAL_SPEED = 0.4 * SCALE; // 歩きクリップを等速で再生したときの歩く速さ(m/秒)
+// 足の動きを等速で再生したときに進む速さ(m/秒)。前足が床についている間の動きから測った値
+const NATURAL_SPEED = {
+  Walk_F_IP: 0.36 * SCALE,
+  Trot_F_IP: 0.93 * SCALE, // 小走り
+  Run_F_IP: 1.9 * SCALE, // 走る
+  Crouch_F_IP: 0.2 * SCALE, // 身を低くして忍び寄る
+};
 const FADE = 0.35; // クリップを切り替えるときに混ぜる時間（秒）
 
 // 姿勢ごとの「プログラム」
@@ -61,6 +69,10 @@ const PROGRAMS = {
   eat: { enter: ['EatDrink_start'], loop: { Eating: 1 }, exit: ['EatDrink_end'] }, // かがんで食べる
   drink: { enter: ['EatDrink_start'], loop: { Drinking: 1 }, exit: ['EatDrink_end'] }, // かがんで水を飲む
   scratch: { loop: { SharpenClaws_Vert: 1 } }, // 立ち上がって柱で爪をとぐ
+  // 遊んでいるとき：立ってじっと獲物（おもちゃ）を見る
+  alert: { loop: { Idle_8: 2, Idle_1: 1 } },
+  // 身を低くして狙う（お尻を振る動きも入っている）
+  crouch: { enter: ['CrouchIdle_start'], loop: { CrouchIdle_loop_1: 2, CrouchIdle_loop_2: 1 }, exit: ['CrouchIdle_end'] },
 };
 
 // 途中で打ち切ってよいクリップ（同じ姿勢のままくり返す動き）
@@ -70,13 +82,20 @@ const INTERRUPTIBLE = new Set([
   'Sit_loop_1', 'Sit_loop_2', 'Sit_loop_3', 'Sit_loop_4',
   'Lie_side_sleep', 'Lie_belly_sleep',
   'Caress_idle', 'Caress_sit', 'Caress_lie',
+  'Trot_F_IP', 'Run_F_IP', 'Crouch_F_IP', 'CrouchTurn_L_IP', 'CrouchTurn_R_IP', 'CrouchIdle_loop_1', 'CrouchIdle_loop_2',
 ]);
 
 // 「カメラの方を見る」をしてよいクリップ（頭を大きく動かす動きでは見ない）
 const CAN_LOOK = new Set(['Idle_8', 'Idle_1', 'Sit_loop_1']);
 
 // 歩く・その場で向きを変える動き（体の移動に合わせて、こちらで速さを調整するもの）
-const LOCOMOTION = new Set(['Walk_F_IP', 'Turn_L_IP', 'Turn_R_IP']);
+const LOCOMOTION = new Set(['Walk_F_IP', 'Trot_F_IP', 'Run_F_IP', 'Turn_L_IP', 'Turn_R_IP', 'Crouch_F_IP', 'CrouchTurn_L_IP', 'CrouchTurn_R_IP']);
+
+// 遊んでいるとき、おもちゃを目で追ってよいクリップ
+const CAN_WATCH = new Set(['Idle_8', 'Idle_1', 'CrouchIdle_loop_1', 'CrouchIdle_loop_2', 'Crouch_F_IP', 'CrouchTurn_L_IP', 'CrouchTurn_R_IP', 'Walk_F_IP', 'Trot_F_IP', 'Turn_L_IP', 'Turn_R_IP', 'Sit_loop_1']);
+
+// 歩ける姿勢（立っている・遊んでいる・身を低くしている）
+const MOVABLE = new Set(['stand', 'alert', 'crouch']);
 
 // 曲がるときにしならせる骨と、その割合（頭に近いほど大きく曲げ、頭が先に曲がる方を向く）
 const BEND_BONES = [['spine_02', 0.08], ['spine_03', 0.12], ['spine_04', 0.15], ['spine_05', 0.17], ['neck', 0.2], ['head', 0.28]];
@@ -160,7 +179,26 @@ export class Cat {
 
   // 今すぐ歩き出せるか
   get canMove() {
-    return this.ready && !this.jumpState && this.poseName === 'stand' && this.queue.length === 0 && INTERRUPTIBLE.has(this.actName);
+    return this.ready && !this.jumpState && MOVABLE.has(this.poseName) && this.queue.length === 0 && INTERRUPTIBLE.has(this.actName);
+  }
+
+  get clipName() {
+    return this.actName;
+  }
+
+  get clipTime() {
+    return this.act ? this.act.time : 0;
+  }
+
+  // 外から呼ぶ：遊びの動き（飛びかかる・前足で叩く）を今すぐ流す
+  // 流し終えたら pose の姿勢（'alert' など）の動きに戻る。姿勢を変える動き（立ち上がるなど）ははさまない
+  strike(name, pose = 'alert') {
+    if (!this.ready || !this.clips[name]) return;
+    this.caressClip = null;
+    this.queue = [];
+    this.poseName = pose;
+    this.program = PROGRAMS[pose];
+    this.#play(name, { fade: 0.18 });
   }
 
   // ジャンプ中か（着地の動きに入ったら false）
@@ -285,7 +323,8 @@ export class Cat {
 
   // ===================== 毎フレームの動き =====================
 
-  update(dt, time, { walkSpeed = 0, turnRate = 0, lookAt = null } = {}) {
+  // watch：遊んでいるとき目で追うもの（おもちゃの位置）。あればカメラよりそちらを見る
+  update(dt, time, { walkSpeed = 0, turnRate = 0, lookAt = null, watch = null } = {}) {
     if (!this.ready) return;
 
     // 0. ジャンプ中なら、その動きだけを進める
@@ -305,7 +344,7 @@ export class Cat {
     // 3. プログラムで上乗せ：体のしなり・カメラの方を見る・まばたき
     this.root.updateMatrixWorld(true);
     this.#bendBody(dt, walkSpeed, turnRate);
-    this.#look(dt, lookAt);
+    this.#look(dt, lookAt, watch);
     this.#blinkEyes(dt);
     this.#moveMouth(dt);
   }
@@ -324,22 +363,32 @@ export class Cat {
   //   進んでいる → 歩く（速さに合わせて足の動きを速く・遅く）
   //   止まって回っている → その場で足を踏み替えて向きを変える動き
   #locomotion(walkSpeed, turnRate) {
-    const free = this.poseName === 'stand' && this.queue.length === 0;
+    const free = MOVABLE.has(this.poseName) && this.queue.length === 0;
+    const crouching = this.poseName === 'crouch';
     const walking = free && walkSpeed > 0.03;
     // 回り始めは 0.35、止めるのは 0.15 を境にする（境目でクリップが行ったり来たりしないように）
-    const turningNow = this.actName === 'Turn_L_IP' || this.actName === 'Turn_R_IP';
+    const turningNow = /Turn_[LR]_IP/.test(this.actName);
     const turning = free && !walking && Math.abs(turnRate) > (turningNow ? 0.15 : 0.35);
 
+    // 速さで足の運びを選ぶ：歩く → 小走り → 走る（境目では今の運びを少し長めに保つ）
     let want = null;
-    if (walking) want = 'Walk_F_IP';
-    else if (turning) want = turnRate > 0 ? 'Turn_L_IP' : 'Turn_R_IP';
+    if (walking && crouching) want = 'Crouch_F_IP';
+    else if (walking) {
+      const keep = (name, lo) => (this.actName === name ? lo * 0.85 : lo);
+      if (walkSpeed > keep('Run_F_IP', 1.35)) want = 'Run_F_IP';
+      else if (walkSpeed > keep('Trot_F_IP', 0.6)) want = 'Trot_F_IP';
+      else want = 'Walk_F_IP';
+    } else if (turning) {
+      const left = turnRate > 0;
+      want = crouching ? (left ? 'CrouchTurn_L_IP' : 'CrouchTurn_R_IP') : left ? 'Turn_L_IP' : 'Turn_R_IP';
+    }
 
     if (want && this.actName !== want) this.#play(want, { loop: true, fade: 0.25 });
     if (!want && LOCOMOTION.has(this.actName)) this.#playNext();
 
-    if (want === 'Walk_F_IP') {
+    if (NATURAL_SPEED[want]) {
       // 進む速さに合わせて足の動きの速さを変える（足が床を滑らないように）
-      this.act.timeScale = THREE.MathUtils.clamp(walkSpeed / WALK_NATURAL_SPEED, 0.35, 1.6);
+      this.act.timeScale = THREE.MathUtils.clamp(walkSpeed / NATURAL_SPEED[want], 0.35, 1.6);
     } else if (want) {
       // 回る速さに合わせて足の踏み替えの速さを変える
       this.act.timeScale = THREE.MathUtils.clamp(Math.abs(turnRate) / 1.4, 0.55, 1.6);
@@ -402,7 +451,7 @@ export class Cat {
   }
 
   // ときどきカメラ（＝見ている人）の方へ顔を向ける
-  #look(dt, lookAt) {
+  #look(dt, lookAt, watch) {
     this.attention = Math.max(0, this.attention - dt);
     if (this.slowBlinkIn > 0) {
       this.slowBlinkIn -= dt;
@@ -416,8 +465,10 @@ export class Cat {
       // カメラを見ているときに、ときどき「ゆっくりまばたき」をする（猫の「好きだよ」の合図）
       if (this.lookWant && Math.random() < 0.15 + 0.5 * this.fondness) this.slowBlink = 0.001;
     }
-    const allowed = lookAt && CAN_LOOK.has(this.actName);
-    const want = allowed && this.lookWant ? 1 : 0;
+    // おもちゃを追っているときは、そちらをずっと見る
+    if (watch) lookAt = watch;
+    const allowed = lookAt && (watch ? CAN_WATCH.has(this.actName) : CAN_LOOK.has(this.actName));
+    const want = allowed && (watch || this.lookWant) ? 1 : 0;
     this.lookAmount += (want - this.lookAmount) * Math.min(1, dt * 2.5);
     if (this.lookAmount < 0.01) return;
 
@@ -430,7 +481,7 @@ export class Cat {
     // 真後ろなど無理な向きは見ない
     const reach = Math.abs(yaw) < 2.2 ? 1 : 0;
     yaw = THREE.MathUtils.clamp(yaw, -1.0, 1.0) * this.lookAmount * reach;
-    pitch = THREE.MathUtils.clamp(pitch, -0.35, 0.5) * this.lookAmount * reach;
+    pitch = THREE.MathUtils.clamp(pitch, watch ? -0.6 : -0.35, 0.5) * this.lookAmount * reach;
 
     // 首に4割、頭に6割を振り分けて回す（体の上下の軸・左右の軸のまわりに）
     const up = new THREE.Vector3(0, 1, 0);
